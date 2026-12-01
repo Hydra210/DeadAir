@@ -354,7 +354,7 @@ async def try_access(interaction: discord.Interaction, gid: int) -> tuple[GroupI
     await show(interaction, make_embed(
         "Joining group",
         f"The account isn't in [{link_text(info.name)}]({group_url(gid)}) (`{gid}`), "
-        "so it's joining automatically.\\nJoins are throttled, so this can take a moment.",
+        "so it's joining automatically.\nJoins are throttled, so this can take a moment.",
     ))
     try:
         outcome = await rbx.join_group(gid)
@@ -384,7 +384,7 @@ async def try_access(interaction: discord.Interaction, gid: int) -> tuple[GroupI
         if followup_parts:
             try:
                 await interaction.followup.send(
-                    content="\\n".join(followup_parts),
+                    content="\n".join(followup_parts),
                     file=discord.File(io.BytesIO(page_screenshot), filename=f"roblox-page-{gid}.png")
                     if page_screenshot else None,
                     ephemeral=True,
