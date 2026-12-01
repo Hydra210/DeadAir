@@ -425,11 +425,15 @@ async def click_join_button(cookie: str, group_id: int) -> tuple[str, bytes | No
             return "not_found", await _screenshot(cdp)
         finally:
             log.info("Roblox asset cache stats for group %s: %s", group_id, asset_cache.stats())
-            await asset_cache.close()
-            if context is not None:
-                await context.close()
-            memory_task.cancel()
             try:
-                await memory_task
-            except asyncio.CancelledError:
-                pass
+                await asset_cache.close()
+            finally:
+                try:
+                    if context is not None:
+                        await context.close()
+                finally:
+                    memory_task.cancel()
+                    try:
+                        await memory_task
+                    except asyncio.CancelledError:
+                        pass
