@@ -117,13 +117,13 @@ Optional environment variables: `YOUTUBE_API_KEY`, `GITHUB_TOKEN`, `OCR_SPACE_KE
 
 ### Distributed Roblox browser worker (Render)
 
-The optional distributed browser-join path moves the Playwright fallback out of the Discord bot process. The main service submits only a group ID to a Redis Streams queue; a separate Render Background Worker runs the browser and returns the result/screenshot. The Roblox cookie is read from the worker's environment and is **never put in the queue**. If `REDIS_URL` is absent or the queue is unavailable before a job is accepted, the bot keeps using its local browser fallback.
+The optional HTTP browser-worker path runs the Playwright group-join flow in a separate Render **Web Service**. The main bot sends only a group ID to the worker over an authenticated HTTPS request. The Roblox cookie stays in the worker's `ROBLOX_COOKIE` environment variable and is never sent in the request. The main bot uses the worker only when both `BROWSER_WORKER_URL` and `BROWSER_WORKER_TOKEN` are configured; otherwise it uses its local browser fallback.
 
-To add the extra compute, import `render.worker.yaml` as a **separate Render Blueprint** in the same workspace and Oregon region as the main service. It provisions a Render Key Value instance and a Docker Background Worker (both paid resources). Add `REDIS_URL` to the main DeadAir web service using the Key Value connection string, and copy the existing `ROBLOX_COOKIE` plus the R2/D1 cache environment variables into the worker service. Do not copy `DISCORD_TOKEN` to the worker. Keep the Key Value max-memory policy at `noeviction` because it stores queued jobs.
+For a free Web Service, import `render.browser-worker.yaml` as a separate Blueprint. Configure `BROWSER_WORKER_TOKEN` (the same random secret on both services) and `ROBLOX_COOKIE` as secrets on the worker. Set `BROWSER_WORKER_URL` on the main bot to the worker's base URL and set the matching `BROWSER_WORKER_TOKEN`. Do not copy `DISCORD_TOKEN` to the worker. The worker accepts one browser job at a time by default.
 
-The worker uses the same Dockerfile/requirements as DeadAir and starts with `python browser_worker.py`. Multiple worker instances can consume from the same Redis Streams consumer group. Jobs abandoned by a worker are reclaimed after three minutes. The main service waits up to 150 seconds for the result; CAPTCHA/security challenges are still never solved or bypassed.
+Free Render Web Services sleep when idle. Before submitting a join, the main bot probes `/health` and waits for the worker to wake, up to a bounded startup period. Cold starts can still make a request slower; if the worker never wakes or is busy, DeadAir falls back to its local browser. The worker health endpoint is public, but `/join` requires the bearer token. CAPTCHA/security challenges are never solved or bypassed.
 
-This Blueprint is intentionally separate from the main `render.yaml` so a normal push does not silently provision additional paid infrastructure. The code is committed, but the additional Render services are not created until you import and approve that Blueprint.
+The older `render.worker.yaml`, `browser_worker.py`, and Redis Streams transport are a separate legacy paid-worker implementation and are not used by this HTTP path. The worker Blueprint is separate from the main `render.yaml`, so it will not be provisioned by an ordinary bot deploy.
 
 ### Persistent Roblox browser asset cache (Cloudflare)
 
