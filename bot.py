@@ -64,13 +64,30 @@ LATEST_BROWSER_VIDEO_EXPIRES = 0.0
 BROWSER_VIDEO_TTL = 15 * 60
 
 
+def clear_browser_video():
+    global LATEST_BROWSER_VIDEO, LATEST_BROWSER_VIDEO_TOKEN, LATEST_BROWSER_VIDEO_EXPIRES
+    LATEST_BROWSER_VIDEO = None
+    LATEST_BROWSER_VIDEO_TOKEN = None
+    LATEST_BROWSER_VIDEO_EXPIRES = 0.0
+
+
+async def _expire_browser_video(token: str):
+    global LATEST_BROWSER_VIDEO, LATEST_BROWSER_VIDEO_TOKEN, LATEST_BROWSER_VIDEO_EXPIRES
+    await asyncio.sleep(BROWSER_VIDEO_TTL)
+    if LATEST_BROWSER_VIDEO_TOKEN == token:
+        clear_browser_video()
+
+
 def publish_browser_video(data: Optional[bytes]) -> Optional[str]:
     global LATEST_BROWSER_VIDEO, LATEST_BROWSER_VIDEO_TOKEN, LATEST_BROWSER_VIDEO_EXPIRES
+    # Invalidate the previous recording even if this attempt failed to produce a video.
+    clear_browser_video()
     if not data:
         return None
     LATEST_BROWSER_VIDEO = data
     LATEST_BROWSER_VIDEO_TOKEN = secrets.token_urlsafe(24)
     LATEST_BROWSER_VIDEO_EXPIRES = time.time() + BROWSER_VIDEO_TTL
+    asyncio.create_task(_expire_browser_video(LATEST_BROWSER_VIDEO_TOKEN))
     return f"{os.getenv('PUBLIC_BASE_URL', 'https://deadair-docker.onrender.com').rstrip('/')}/browser-video/{LATEST_BROWSER_VIDEO_TOKEN}"
 
 
