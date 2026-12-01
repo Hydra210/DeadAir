@@ -342,6 +342,15 @@ def access_problem(info: GroupInfo, state: str) -> Optional[str]:
                       "into the bot account, complete the check if Roblox allows it, then retry."),
         "pending": (f"{link} needs approval. A join request was sent. "
                     "Have someone accept it, then run this again."),
+        "page_timeout": (f"The Roblox page for {link} didn't finish loading in time, so DeadAir couldn't "
+                         "find the Join button. This is usually Roblox being slow. Try again in a minute."),
+        "no_join_button": (f"The {link} page loaded but no Join button appeared. The group may not allow "
+                           "joining right now (invite-only, or the account can't join more groups)."),
+        "login": ("Roblox showed a login page, so the saved cookie isn't being accepted. "
+                  "Update the Roblox cookie, then retry."),
+        "unconfirmed": (f"DeadAir clicked Join on {link}, but Roblox hasn't shown the account as a member yet. "
+                        "Try again shortly."),
+        "browser_error": f"The browser join for {link} failed unexpectedly. Check the bot logs, then retry.",
     }.get(state)
 
 
@@ -383,10 +392,23 @@ async def try_access(interaction: discord.Interaction, gid: int) -> tuple[GroupI
     except ChallengeRequired:
         # Use the normal visible Roblox Join UI only. Security challenges are never solved.
         try:
-            browser_result, page_screenshot = await click_join_button(CFG["Cookie"], gid)
+            await show(interaction, make_embed(
+                "Joining group",
+                f"Roblox asked for a browser join on [{link_text(info.name)}]({group_url(gid)}). "
+                "Opening the community page now; Roblox can be slow, so this may take up to a minute.",
+            ))
+        except Exception:
+            log.debug("Could not update browser-join status message for group %s", gid)
+        try:
+            browser_result, page_screenshot = await asyncio.wait_for(
+                click_join_button(CFG["Cookie"], gid), timeout=150,
+            )
+        except asyncio.TimeoutError:
+            log.warning("Browser-based Roblox group join hit the overall time limit for group %s", gid)
+            return info, "page_timeout"
         except Exception:
             log.exception("Browser-based Roblox group join failed for group %s", gid)
-            return info, "challenge"
+            return info, "browser_error"
 
         log.info(
             "Roblox browser fallback result for group %s: %s (screenshot=%s)",
@@ -403,28 +425,30 @@ async def try_access(interaction: discord.Interaction, gid: int) -> tuple[GroupI
                 log.exception("Could not send Roblox browser screenshot for group %s", gid)
 
         # Poll the complete membership list, not the page's wording or click result.
-        # This catches delayed joins and prevents a successful join being reported as failed.
-        for attempt in range(10):
+        # This catches delayed joins. If nothing was clicked, one quick re-check is enough.
+        attempts = 10 if browser_result in ("clicked", "pending", "already") else 2
+        for attempt in range(attempts):
             try:
                 if await target_is_member():
                     log.info("Roblox membership confirmed after browser attempt for group %s", gid)
                     return info, "joined"
             except RobloxError:
-                log.exception("Could not verify Roblox group membership (attempt %s/10) for group %s",
-                              attempt + 1, gid)
-            if attempt < 9:
+                log.exception("Could not verify Roblox group membership (attempt %s/%s) for group %s",
+                              attempt + 1, attempts, gid)
+            if attempt < attempts - 1:
                 await asyncio.sleep(2)
 
-        if browser_result == "pending":
-            return info, "pending"
-        if browser_result == "challenge":
-            log.warning("Roblox security challenge detected for group %s; stopped without bypass", gid)
-            return info, "challenge"
         log.warning(
             "Browser action was not confirmed by Roblox membership snapshot for group %s (result=%s)",
             gid, browser_result,
         )
-        return info, "challenge"
+        return info, {
+            "pending": "pending",
+            "challenge": "challenge",
+            "timeout": "page_timeout",
+            "not_found": "no_join_button",
+            "login_required": "login",
+        }.get(browser_result, "unconfirmed")
 
     # Even the API response is not treated as final proof: verify against the full
     # group membership list before reporting success.
