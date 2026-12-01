@@ -1,0 +1,40 @@
+# Optional paid Render resources for distributed Roblox browser-join processing.
+# Import this Blueprint separately when you're ready to add the worker.
+# Keep both services in the same Render workspace and region.
+services:
+  - type: keyvalue
+    name: deadair-jobs
+    plan: starter
+    region: oregon
+    maxmemoryPolicy: noeviction
+    ipAllowList: []
+
+  - type: worker
+    name: deadair-browser-worker
+    runtime: docker
+    plan: starter
+    region: oregon
+    dockerfilePath: ./Dockerfile
+    dockerCommand: python browser_worker.py
+    envVars:
+      - key: REDIS_URL
+        fromService:
+          name: deadair-jobs
+          type: keyvalue
+          property: connectionString
+      - key: ROBLOX_COOKIE
+        sync: false
+      - key: R2_ACCOUNT_ID
+        sync: false
+      - key: R2_ACCESS_KEY_ID
+        sync: false
+      - key: R2_SECRET_ACCESS_KEY
+        sync: false
+      - key: R2_BUCKET
+        value: deadair-roblox-assets
+      - key: CF_API_TOKEN
+        sync: false
+      - key: CF_ACCOUNT_ID
+        sync: false
+      - key: CF_D1_DATABASE_ID
+        value: 0c607708-286a-4c1b-90b2-1b0ac7bd4454
