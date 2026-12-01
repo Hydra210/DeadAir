@@ -4,7 +4,6 @@ Roblox may keep navigation open while background scripts run. Commit-level
 navigation plus bounded DOM/control waits avoids treating that as a page failure.
 CAPTCHA and security challenges are never solved or bypassed.
 """
-import asyncio
 import logging
 import re
 import time
@@ -35,8 +34,7 @@ async def _page_state(page):
         body = ""
     try:
         iframe_urls = await page.locator("iframe").evaluate_all(
-            "(frames) => frames.map((frame) => frame.src || '')",
-            timeout=3000,
+            "(frames) => frames.map((frame) => frame.src || '')"
         )
     except PlaywrightTimeoutError:
         iframe_urls = []
@@ -160,7 +158,7 @@ async def click_join_button(cookie: str, group_id: int) -> tuple[str, bytes | No
             target = await _find_join_target(page)
             if target is None:
                 try:
-                    ready_state = await page.evaluate("document.readyState", timeout=2500)
+                    ready_state = await page.evaluate("document.readyState")
                 except Exception:
                     ready_state = "unavailable"
                 log.warning(
