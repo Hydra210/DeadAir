@@ -24,10 +24,10 @@ def _is_challenge(body: str, iframe_urls: list[str]) -> bool:
     )
 
 
-async def click_join_button(cookie: str, group_id: int) -> str:
-    """Return clicked, pending, already, challenge, login_required, or no_button."""
+async def click_join_button(cookie: str, group_id: int) -> tuple[str, bytes | None]:
+    """Return (status, screenshot); screenshot is populated only for a CAPTCHA/security challenge."""
     if not cookie:
-        return "login_required"
+        return "login_required", None
 
     async with async_playwright() as p:
         browser = await p.chromium.launch(
@@ -61,13 +61,14 @@ async def click_join_button(cookie: str, group_id: int) -> str:
                 "(frames) => frames.map((frame) => frame.src || '')"
             )
             if _is_challenge(body, iframe_urls):
-                return "challenge"
+                screenshot = await page.screenshot(full_page=True, type="png")
+                return "challenge", screenshot
 
             if "log in" in body.lower() and "sign up" in body.lower():
                 return "login_required"
 
             if re.search(r"already\s+(a\s+)?member|leave\s+(community|group)", body, re.I):
-                return "already"
+                return "already", None
 
             # Click the actual visible button in Roblox's page UI. Locator.click()
             # uses the browser pointer and waits for the element to be actionable.
@@ -77,7 +78,7 @@ async def click_join_button(cookie: str, group_id: int) -> str:
                     re.compile(r"^\s*join(?:\s+(?:community|group))?\s*$", re.I)
                 )
             if await join_button.count() == 0:
-                return "no_button"
+                return "no_button", None
 
             await join_button.first.click(timeout=12000)
             await page.wait_for_timeout(2500)
@@ -87,10 +88,11 @@ async def click_join_button(cookie: str, group_id: int) -> str:
                 "(frames) => frames.map((frame) => frame.src || '')"
             )
             if _is_challenge(body_after, iframe_urls_after):
-                return "challenge"
+                screenshot = await page.screenshot(full_page=True, type="png")
+                return "challenge", screenshot
             if re.search(r"pending|request sent|awaiting approval", body_after, re.I):
-                return "pending"
-            return "clicked"
+                return "pending", None
+            return "clicked", None
         except PlaywrightTimeoutError:
             return "no_button"
         finally:
