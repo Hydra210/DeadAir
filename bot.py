@@ -221,9 +221,7 @@ class DeadAir(discord.Client):
             if (not LATEST_BROWSER_VIDEO or not LATEST_BROWSER_VIDEO_TOKEN
                     or token != LATEST_BROWSER_VIDEO_TOKEN or time.time() >= LATEST_BROWSER_VIDEO_EXPIRES):
                 if time.time() >= LATEST_BROWSER_VIDEO_EXPIRES:
-                    LATEST_BROWSER_VIDEO = None
-                    LATEST_BROWSER_VIDEO_TOKEN = None
-                    LATEST_BROWSER_VIDEO_EXPIRES = 0.0
+                    clear_browser_video()
                 raise web.HTTPNotFound(text="This browser recording has expired or been replaced.")
             return web.FileResponse(
                 LATEST_BROWSER_VIDEO,
@@ -392,7 +390,7 @@ async def try_access(interaction: discord.Interaction, gid: int) -> tuple[GroupI
             return info, "challenge"
 
         log.info(
-            "Roblox browser fallback result for group %s: %s (screenshot=%s video_bytes=%s)",
+            "Roblox browser fallback result for group %s: %s (screenshot=%s video_file_bytes=%s)",
             gid, browser_result, bool(page_screenshot), os.path.getsize(browser_video) if browser_video and os.path.isfile(browser_video) else 0,
         )
         video_url = publish_browser_video(browser_video)
