@@ -114,6 +114,21 @@ watches live in `alerts.py`. Roblox commands stay in `bot.py`.
 Optional environment variables: `YOUTUBE_API_KEY`, `GITHUB_TOKEN`, `OCR_SPACE_KEY`, `SPOTIFY_CLIENT_ID`,
 `SPOTIFY_CLIENT_SECRET`, `DATA_DIR`, `DEVEX_RATE`, `ROBUX_BUY_RATE`.
 
+### Persistent Roblox browser asset cache (Cloudflare)
+
+The Roblox community browser can persist **public static assets only** (scripts, stylesheets, fonts and images) in Cloudflare R2. D1 stores a small index with hashes and cache metadata. Authenticated HTML, cookies, API/JSON responses, and private or no-store responses are never cached. The browser still loads group membership and Join state live. The cache is optional and safely stays disabled until all credentials below are configured.
+
+Create an R2 API token with Object Read & Write access to the `deadair-roblox-assets` bucket. Use its S3 Access Key ID and Secret Access Key. Create a Cloudflare API token with D1 Read & Write permission scoped to the account. Then add these Render environment variables:
+
+- `R2_ACCOUNT_ID`: Cloudflare account ID
+- `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY`: credentials from the R2 API token
+- `R2_BUCKET=deadair-roblox-assets`
+- `CF_API_TOKEN`: Cloudflare API token with D1 Read & Write
+- `CF_ACCOUNT_ID`: Cloudflare account ID
+- `CF_D1_DATABASE_ID=0c607708-286a-4c1b-90b2-1b0ac7bd4454`
+
+On the first browser run, DeadAir creates the D1 metadata table automatically. Cache hits are served from R2; eligible misses are fetched from Roblox and stored for later runs. Cached responses are only used for matching original URLs and browser resource types.
+
 **Bot:** `/join group`, `/whoami`, `/help`.
 
 Lists of people (`/followers`, `/following`, `/members`) can be huge, so the first batch loads right away and the
