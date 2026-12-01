@@ -16,6 +16,8 @@ import time
 
 from playwright.async_api import async_playwright, TimeoutError as PlaywrightTimeoutError
 
+from roblox_asset_cache import RobloxAssetCache
+
 log = logging.getLogger(__name__)
 JOIN_PATTERN = re.compile(r"^\s*join(?:\s+(?:community|group))?\s*$", re.I)
 ALREADY_PATTERN = re.compile(r"already\s+(a\s+)?member|leave\s+(community|group)", re.I)
@@ -224,6 +226,7 @@ async def click_join_button(cookie: str, group_id: int) -> tuple[str, bytes | No
         )
         page = None
         cdp = None
+        asset_cache = RobloxAssetCache()
         try:
             context = await browser.new_context(
                 viewport={"width": 1365, "height": 900},
@@ -241,6 +244,8 @@ async def click_join_button(cookie: str, group_id: int) -> tuple[str, bytes | No
                 "secure": True,
                 "sameSite": "Lax",
             }])
+            await asset_cache.start()
+            await context.route("**/*", asset_cache.handle)
             page = await context.new_page()
             cdp = await context.new_cdp_session(page)
             await cdp.send("Page.enable")
@@ -316,4 +321,6 @@ async def click_join_button(cookie: str, group_id: int) -> tuple[str, bytes | No
             log.exception("Unexpected Roblox browser failure for group %s", group_id)
             return "not_found", await _screenshot(cdp)
         finally:
+            log.info("Roblox asset cache stats for group %s: %s", group_id, asset_cache.stats())
+            await asset_cache.close()
             await browser.close()
