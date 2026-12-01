@@ -250,7 +250,7 @@ async def click_join_button(cookie: str, group_id: int) -> tuple[str, bytes | No
                 return "already", None
 
             # Log the rendered controls so the actual Join element can be identified.
-            controls = await page.locator("button, [role='button'], a').evaluate_all("""els => els.map(el => {
+            controls = await page.locator("button, [role='button'], a").evaluate_all("""els => els.map(el => {
                 const r = el.getBoundingClientRect(), s = getComputedStyle(el);
                 return {tag: el.tagName, text: (el.innerText || el.getAttribute('aria-label') || '').trim().slice(0, 100),
                     visible: !!(r.width && r.height) && s.visibility !== 'hidden' && s.display !== 'none',
