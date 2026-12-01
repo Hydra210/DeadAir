@@ -7,3 +7,4 @@ pillow>=10.1
 qrcode>=7.4
 tzdata>=2024.1
 playwright>=1.50,<2
+boto3>=1.35
