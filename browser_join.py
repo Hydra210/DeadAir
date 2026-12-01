@@ -94,11 +94,11 @@ async def click_join_button(cookie: str, group_id: int) -> tuple[str, bytes | No
             if "log in" in body.lower() and "sign up" in body.lower():
                 return "login_required", await _screenshot(page)
 
-            if re.search(r"already\\s+(a\\s+)?member|leave\\s+(community|group)", body, re.I):
+            if re.search(r"already\s+(a\s+)?member|leave\s+(community|group)", body, re.I):
                 return "already", None
 
             join_pattern = re.compile(
-                r"^\\s*join(?:\\s+(?:community|group))?\\s*$", re.I
+                r"^\s*join(?:\s+(?:community|group))?\s*$", re.I
             )
             join_button = page.get_by_role("button", name=join_pattern)
             if await join_button.count() == 0:
@@ -126,7 +126,7 @@ async def click_join_button(cookie: str, group_id: int) -> tuple[str, bytes | No
                 return "challenge", await _screenshot(page)
             if re.search(r"pending|request sent|awaiting approval", body_after, re.I):
                 return "pending", None
-            if re.search(r"already\\s+(a\\s+)?member|leave\\s+(community|group)", body_after, re.I):
+            if re.search(r"already\s+(a\s+)?member|leave\s+(community|group)", body_after, re.I):
                 return "already", None
 
             log.info("Roblox Join click completed for group %s; membership will be verified by API", group_id)
