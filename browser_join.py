@@ -312,7 +312,7 @@ async def _click_join_button_recorded(cookie: str, group_id: int, video_dir: str
                     return "already", None
 
                 try:
-                    visible_join = await page.locator("button, [role='button'], a').filter(
+                    visible_join = await page.locator("button, [role='button'], a").filter(
                         has_text=re.compile(r"^\s*join(?:\s+(?:community|group))?\s*$", re.I)
                     ).count()
                 except Exception:
