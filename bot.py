@@ -308,9 +308,22 @@ async def try_access(interaction: discord.Interaction, gid: int) -> tuple[GroupI
         # same authenticated account; Playwright clicks the real Join button.
         # CAPTCHA/security checks are never solved or bypassed.
         try:
-            browser_result = await click_join_button(CFG["Cookie"], gid)
+            browser_result, captcha_screenshot = await click_join_button(CFG["Cookie"], gid)
         except Exception:
             log.exception("Browser-based Roblox group join failed for group %s", gid)
+            return info, "challenge"
+
+        if browser_result == "challenge":
+            log.warning("Roblox CAPTCHA/security challenge detected for group %s", gid)
+            if captcha_screenshot:
+                try:
+                    await interaction.followup.send(
+                        content=f"Roblox presented a CAPTCHA/security check for group **{link_text(info.name)}**. Here's a screenshot of the page. DeadAir stopped here; it won't solve or bypass the check.",
+                        file=discord.File(io.BytesIO(captcha_screenshot), filename=f"roblox-captcha-{gid}.png"),
+                        ephemeral=True,
+                    )
+                except Exception:
+                    log.exception("Could not send Roblox CAPTCHA screenshot for group %s", gid)
             return info, "challenge"
 
         if browser_result == "already":
