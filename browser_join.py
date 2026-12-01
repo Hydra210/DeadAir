@@ -135,66 +135,106 @@ async def click_join_button(cookie: str, group_id: int) -> tuple[str, bytes | No
 
             url = f"https://www.roblox.com/communities/{int(group_id)}"
             log.info("Roblox browser opening community page for group %s", group_id)
-            response = await page.goto(url, wait_until="domcontentloaded", timeout=45000)
+
+            # "commit" returns as soon as the main document response is committed.
+            # Roblox can continue loading/hydrating without blocking this function.
+            navigation_started = __import__("time").monotonic()
+            response = None
+            try:
+                response = await page.goto(url, wait_until="commit", timeout=45000)
+            except PlaywrightTimeoutError:
+                log.exception("Roblox main document did not commit within 45s for group %s", group_id)
             log.info(
-                "Roblox community document response group %s: status=%s final_url=%s",
+                "Roblox navigation group %s: status=%s final_url=%s elapsed_ms=%s",
                 group_id, response.status if response else "none", _safe_url(page.url),
+                round((__import__("time").monotonic() - navigation_started) * 1000),
             )
 
-            # Roblox hydrates the community details asynchronously. Wait for a
-            # real Join/member control instead of screenshotting skeleton loaders.
             join_button = page.get_by_role(
-                "button", name=re.compile(r"^\\s*join(?:\\s+(?:community|group))?\\s*$", re.I)
+                "button", name=re.compile(r"^\s*join(?:\s+(?:community|group))?\s*$", re.I)
             )
-            member_marker = page.get_by_text(
-                re.compile(r"already\\s+(a\\s+)?member|leave\\s+(community|group)", re.I)
-            )
+
+            # Wait up to 60s for the actual community UI. A timeout is diagnostic,
+            # not fatal: capture the partially rendered page and its timings anyway.
             try:
                 await page.wait_for_function(
                     """() => {
                         const text = (document.body?.innerText || '').toLowerCase();
                         const hasJoin = [...document.querySelectorAll('button,[role="button"]')]
-                            .some(el => /^\\s*join(?:\\s+(?:community|group))?\\s*$/i.test(el.innerText || el.getAttribute('aria-label') || ''));
-                        const hasMember = /already\\s+(a\\s+)?member|leave\\s+(community|group)/i.test(text);
+                            .some(el => /^\s*join(?:\s+(?:community|group))?\s*$/i.test(el.innerText || el.getAttribute('aria-label') || ''));
+                        const hasMember = /already\s+(a\s+)?member|leave\s+(community|group)/i.test(text);
                         const hasChallenge = /captcha|verify you are human|security check|complete the challenge|unusual activity/i.test(text);
                         return hasJoin || hasMember || hasChallenge;
                     }""",
-                    timeout=20000,
+                    timeout=60000,
                 )
+                log.info("Roblox community UI reached a recognizable state for group %s", group_id)
             except PlaywrightTimeoutError:
-                log.warning("Roblox community UI did not expose Join/member/challenge state within 20s for group %s", group_id)
+                log.warning("Roblox community UI still not ready after 60s for group %s", group_id)
 
-            await page.wait_for_timeout(1500)
-            body, iframe_urls, page_url, title = await _page_state(page)
+            # Give any final paint a moment, but never wait indefinitely for load/networkidle.
+            await page.wait_for_timeout(1000)
+
+            try:
+                body, iframe_urls, page_url, title = await _page_state(page)
+            except Exception:
+                log.exception("Could not read complete page state for group %s", group_id)
+                body, iframe_urls, page_url, title = "", [], page.url, ""
+            try:
+                join_count = await join_button.count()
+            except Exception:
+                join_count = -1
             log.info(
                 "Roblox page state group %s: title=%r url=%s body_chars=%s iframe_count=%s join_buttons=%s",
-                group_id, title[:120], _safe_url(page_url), len(body), len(iframe_urls),
-                await join_button.count(),
+                group_id, title[:120], _safe_url(page_url), len(body), len(iframe_urls), join_count,
             )
-            # DevTools-style page diagnostics: document state and resource timing.
-            # URLs are sanitized to omit query strings/fragments.
+
+            # DevTools-style timing: DNS, TCP, TLS, TTFB, DOM milestones and
+            # resource request durations. These are HTTP/browser latency metrics,
+            # not ICMP ping; ICMP is commonly unavailable in hosted containers.
             try:
-                diagnostics = await page.evaluate("""() => ({
-                    readyState: document.readyState,
-                    visibilityState: document.visibilityState,
-                    htmlLength: document.documentElement?.outerHTML?.length || 0,
-                    scripts: document.scripts.length,
-                    stylesheets: document.styleSheets.length,
-                    resources: performance.getEntriesByType('resource').map(entry => ({
-                        name: entry.name,
-                        initiatorType: entry.initiatorType,
-                        durationMs: Math.round(entry.duration),
-                        transferSize: entry.transferSize,
-                        encodedBodySize: entry.encodedBodySize
-                    }))
-                })""")
+                diagnostics = await page.evaluate("""() => {
+                    const nav = performance.getEntriesByType('navigation')[0];
+                    const round = n => Number.isFinite(n) ? Math.round(n) : null;
+                    return {
+                        readyState: document.readyState,
+                        visibilityState: document.visibilityState,
+                        htmlLength: document.documentElement?.outerHTML?.length || 0,
+                        bodyTextLength: document.body?.innerText?.length || 0,
+                        scripts: document.scripts.length,
+                        stylesheets: document.styleSheets.length,
+                        navigationTiming: nav ? {
+                            dnsMs: round(nav.domainLookupEnd - nav.domainLookupStart),
+                            tcpMs: round(nav.connectEnd - nav.connectStart),
+                            tlsMs: nav.secureConnectionStart ? round(nav.connectEnd - nav.secureConnectionStart) : null,
+                            requestToFirstByteMs: round(nav.responseStart - nav.requestStart),
+                            responseDownloadMs: round(nav.responseEnd - nav.responseStart),
+                            domInteractiveMs: round(nav.domInteractive),
+                            domContentLoadedMs: round(nav.domContentLoadedEventEnd),
+                            loadEventMs: round(nav.loadEventEnd),
+                            transferSize: nav.transferSize,
+                            protocol: nav.nextHopProtocol
+                        } : null,
+                        resources: performance.getEntriesByType('resource').map(entry => ({
+                            name: entry.name,
+                            initiatorType: entry.initiatorType,
+                            durationMs: Math.round(entry.duration),
+                            dnsMs: Math.round(entry.domainLookupEnd - entry.domainLookupStart),
+                            connectMs: Math.round(entry.connectEnd - entry.connectStart),
+                            ttfbMs: Math.round(entry.responseStart - entry.requestStart),
+                            transferSize: entry.transferSize,
+                            encodedBodySize: entry.encodedBodySize
+                        }))
+                    };
+                }""")
                 resources = diagnostics.pop("resources", [])
                 log.info("BROWSER DOCUMENT group %s: %s", group_id, diagnostics)
                 for resource in resources:
                     log.info(
-                        "BROWSER RESOURCE group %s: %s initiator=%s duration_ms=%s transfer=%s encoded=%s",
+                        "BROWSER RESOURCE group %s: %s initiator=%s duration_ms=%s dns_ms=%s connect_ms=%s ttfb_ms=%s transfer=%s encoded=%s",
                         group_id, _safe_url(resource.get("name", "")),
                         resource.get("initiatorType"), resource.get("durationMs"),
+                        resource.get("dnsMs"), resource.get("connectMs"), resource.get("ttfbMs"),
                         resource.get("transferSize"), resource.get("encodedBodySize"),
                     )
             except Exception:
@@ -206,7 +246,7 @@ async def click_join_button(cookie: str, group_id: int) -> tuple[str, bytes | No
             if "log in" in body.lower() and "sign up" in body.lower():
                 return "login_required", await _screenshot(page)
 
-            if re.search(r"already\\s+(a\\s+)?member|leave\\s+(community|group)", body, re.I):
+            if re.search(r"already\s+(a\s+)?member|leave\s+(community|group)", body, re.I):
                 return "already", None
 
             if await join_button.count() == 0:
