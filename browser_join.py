@@ -249,23 +249,52 @@ async def click_join_button(cookie: str, group_id: int) -> tuple[str, bytes | No
             if re.search(r"already\s+(a\s+)?member|leave\s+(community|group)", body, re.I):
                 return "already", None
 
-            if await join_button.count() == 0:
-                # The API already challenged the request. Preserve the page state
-                # and diagnostic logs instead of treating skeletons as a CAPTCHA.
-                return "challenge", await _screenshot(page)
+            # Log the rendered controls so the actual Join element can be identified.
+            controls = await page.locator("button, [role='button'], a').evaluate_all("""els => els.map(el => {
+                const r = el.getBoundingClientRect(), s = getComputedStyle(el);
+                return {tag: el.tagName, text: (el.innerText || el.getAttribute('aria-label') || '').trim().slice(0, 100),
+                    visible: !!(r.width && r.height) && s.visibility !== 'hidden' && s.display !== 'none',
+                    disabled: !!el.disabled || el.getAttribute('aria-disabled') === 'true',
+                    x: r.x, y: r.y, width: r.width, height: r.height,
+                    background: s.backgroundColor, color: s.color, className: String(el.className || '').slice(0, 120)};
+            })""")
+            for control in controls:
+                log.info("ROBLOX CONTROL group %s: %s", group_id, control)
 
-            await join_button.first.click(timeout=12000)
-            await page.wait_for_timeout(3000)
+            join_locator = page.locator("button, [role='button'], a").filter(
+                has_text=re.compile(r"^\s*join(?:\s+(?:community|group))?\s*$", re.I)
+            )
+            target = None
+            for index in range(await join_locator.count()):
+                item = join_locator.nth(index)
+                if await item.is_visible() and await item.is_enabled():
+                    target = item
+                    break
+            if target is None:
+                log.warning("No visible enabled Join control found for group %s", group_id)
+                return "not_found", await _screenshot(page)
+
+            box = await target.bounding_box()
+            if not box:
+                return "not_found", await _screenshot(page)
+            x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+            log.info("ROBLOX JOIN POINTER group %s: moving to x=%.1f y=%.1f", group_id, x, y)
+            await page.mouse.move(x, y, steps=24)
+            await page.wait_for_timeout(350)
+            await page.mouse.click(x, y)
+            log.info("ROBLOX JOIN POINTER group %s: physical click dispatched", group_id)
+            await page.wait_for_timeout(4000)
 
             body, iframe_urls, page_url, title = await _page_state(page)
             if _is_challenge(body, iframe_urls, page_url, title):
                 return "challenge", await _screenshot(page)
             if re.search(r"pending|request sent|awaiting approval", body, re.I):
                 return "pending", None
-            if re.search(r"already\\s+(a\\s+)?member|leave\\s+(community|group)", body, re.I):
+            if re.search(r"already\s+(a\s+)?member|leave\s+(community|group)", body, re.I):
                 return "already", None
 
-            return "challenge", await _screenshot(page)
+            log.warning("Join click dispatched but membership state was not confirmed for group %s", group_id)
+            return "clicked", await _screenshot(page)
         except PlaywrightTimeoutError:
             log.exception("Roblox browser timed out while loading group %s", group_id)
             try:
