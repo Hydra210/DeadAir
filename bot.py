@@ -6,6 +6,7 @@
 # Requires discord.py >= 2.4
 
 import asyncio
+import base64
 import io
 import logging
 import math
@@ -30,6 +31,7 @@ import toolkit
 from roblox import (AuthError, ChallengeRequired, GroupInfo, RobloxClient,
                     RobloxError, status_to_working)
 from browser_join import click_join_button
+from browser_job_queue import run_remote_browser_join
 
 load_dotenv()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -400,9 +402,15 @@ async def try_access(interaction: discord.Interaction, gid: int) -> tuple[GroupI
         except Exception:
             log.debug("Could not update browser-join status message for group %s", gid)
         try:
-            browser_result, page_screenshot = await asyncio.wait_for(
-                click_join_button(CFG["Cookie"], gid), timeout=150,
-            )
+            remote_result = await run_remote_browser_join(gid, timeout=150)
+            if remote_result is None:
+                # Local development / queue outage: preserve the existing single-process path.
+                browser_result, page_screenshot = await asyncio.wait_for(
+                    click_join_button(CFG["Cookie"], gid), timeout=150,
+                )
+            else:
+                browser_result, screenshot_b64 = remote_result
+                page_screenshot = base64.b64decode(screenshot_b64) if screenshot_b64 else None
         except asyncio.TimeoutError:
             log.warning("Browser-based Roblox group join hit the overall time limit for group %s", gid)
             return info, "page_timeout"
