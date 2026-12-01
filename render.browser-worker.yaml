@@ -1,0 +1,18 @@
+# Free-tier browser worker Web Service.
+# Configure BROWSER_WORKER_TOKEN and ROBLOX_COOKIE as secrets in Render.
+services:
+  - type: web
+    name: deadair-browser-worker
+    runtime: docker
+    plan: free
+    region: ohio
+    dockerfilePath: ./Dockerfile
+    dockerCommand: python browser_worker_web.py
+    healthCheckPath: /health
+    envVars:
+      - key: BROWSER_WORKER_TOKEN
+        sync: false
+      - key: ROBLOX_COOKIE
+        sync: false
+      - key: BROWSER_WORKER_CONCURRENCY
+        value: "1"
