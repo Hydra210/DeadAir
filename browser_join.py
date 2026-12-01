@@ -288,17 +288,41 @@ async def _click_join_button_recorded(cookie: str, group_id: int, video_dir: str
             await page.wait_for_timeout(350)
             await page.mouse.click(x, y)
             log.info("ROBLOX JOIN POINTER group %s: physical click dispatched", group_id)
-            await page.wait_for_timeout(4000)
 
-            body, iframe_urls, page_url, title = await _page_state(page)
-            if _is_challenge(body, iframe_urls, page_url, title):
-                return "challenge", await _screenshot(page)
-            if re.search(r"pending|request sent|awaiting approval", body, re.I):
-                return "pending", None
-            if re.search(r"already\s+(a\s+)?member|leave\s+(community|group)", body, re.I):
-                return "already", None
+            # Repeatedly inspect the rendered page while Roblox/React processes the click.
+            last_body = ""
+            for second in range(15):
+                await page.wait_for_timeout(1000)
+                try:
+                    body, iframe_urls, page_url, title = await _page_state(page)
+                except Exception:
+                    log.exception("Could not inspect Roblox page after click for group %s", group_id)
+                    continue
 
-            log.warning("Join click dispatched but membership state was not confirmed for group %s", group_id)
+                last_body = body
+                log.info(
+                    "ROBLOX PAGE MONITOR group %s: second=%s title=%r url=%s body_chars=%s",
+                    group_id, second + 1, title[:100], _safe_url(page_url), len(body),
+                )
+                if _is_challenge(body, iframe_urls, page_url, title):
+                    return "challenge", await _screenshot(page)
+                if re.search(r"pending|request sent|awaiting approval", body, re.I):
+                    return "pending", None
+                if re.search(r"already\s+(a\s+)?member|leave\s+(community|group)", body, re.I):
+                    return "already", None
+
+                try:
+                    visible_join = await page.locator("button, [role='button'], a').filter(
+                        has_text=re.compile(r"^\s*join(?:\s+(?:community|group))?\s*$", re.I)
+                    ).count()
+                except Exception:
+                    visible_join = -1
+                log.info("ROBLOX PAGE MONITOR group %s: join_control_count=%s", group_id, visible_join)
+
+            log.warning(
+                "Join click dispatched but page state stayed ambiguous after 15s for group %s; body_tail=%r",
+                group_id, last_body[-500:],
+            )
             return "clicked", await _screenshot(page)
         except PlaywrightTimeoutError:
             log.exception("Roblox browser timed out while loading group %s", group_id)
