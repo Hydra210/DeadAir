@@ -5,6 +5,8 @@ security challenges are never solved or bypassed.
 """
 import logging
 import re
+import tempfile
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from playwright.async_api import async_playwright, TimeoutError as PlaywrightTimeoutError
@@ -44,8 +46,8 @@ async def _screenshot(page) -> bytes:
     return await page.screenshot(full_page=True, type="png", animations="disabled")
 
 
-async def click_join_button(cookie: str, group_id: int) -> tuple[str, bytes | None]:
-    """Return (status, screenshot). Screenshots accompany blocked/ambiguous states."""
+async def _click_join_button_recorded(cookie: str, group_id: int, video_dir: str) -> tuple[str, bytes | None]:
+    """Run the normal visible-page flow and record this single browser session."""
     if not cookie:
         return "login_required", None
 
@@ -54,9 +56,12 @@ async def click_join_button(cookie: str, group_id: int) -> tuple[str, bytes | No
             headless=True,
             args=["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"],
         )
+        context = None
         try:
             context = await browser.new_context(
                 viewport={"width": 1365, "height": 900},
+                record_video_dir=video_dir,
+                record_video_size={"width": 960, "height": 630},
                 user_agent=(
                     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
                     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -302,4 +307,29 @@ async def click_join_button(cookie: str, group_id: int) -> tuple[str, bytes | No
             except Exception:
                 return "challenge", None
         finally:
+            if context is not None:
+                try:
+                    await context.close()  # finalizes the WebM before it is read
+                except Exception:
+                    log.exception("Could not close the recorded Roblox browser context")
             await browser.close()
+
+
+async def click_join_button(cookie: str, group_id: int) -> tuple[str, bytes | None, bytes | None]:
+    """Return (status, screenshot, temporary WebM recording bytes)."""
+    if not cookie:
+        return "login_required", None, None
+
+    with tempfile.TemporaryDirectory(prefix="deadair-browser-") as video_dir:
+        status, screenshot = await _click_join_button_recorded(cookie, group_id, video_dir)
+        recordings = list(Path(video_dir).glob("*.webm"))
+        video_bytes = None
+        if recordings:
+            try:
+                video_bytes = recordings[0].read_bytes()
+                log.info("Roblox browser recording captured for group %s: %s bytes", group_id, len(video_bytes))
+            except OSError:
+                log.exception("Could not read Roblox browser recording for group %s", group_id)
+        else:
+            log.warning("No Roblox browser recording was produced for group %s", group_id)
+        return status, screenshot, video_bytes
