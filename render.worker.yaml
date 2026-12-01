@@ -16,6 +16,7 @@ services:
     region: oregon
     dockerfilePath: ./Dockerfile
     dockerCommand: python browser_worker.py
+    maxShutdownDelaySeconds: 180
     envVars:
       - key: REDIS_URL
         fromService:
