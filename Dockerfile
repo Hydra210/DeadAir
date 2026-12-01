@@ -6,7 +6,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ffmpeg libsndfile1 ca-certificates \
+    && apt-get install -y --no-install-recommends ffmpeg libsndfile1 libatomic1 ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
