@@ -11,6 +11,7 @@ import logging
 import math
 import os
 import re
+import secrets
 import time
 from collections import deque
 from datetime import datetime, timezone
@@ -55,6 +56,22 @@ CFG = {
 COLORS = {"base": 0xF2F2F2, "bad": 0xE5484D}
 LABELS = {"working": "Working", "broken": "Moderated", "unknown": "Unknown"}
 AUDIO_TYPE_ID = 3
+
+# Exactly one in-memory browser recording is retained. A new session replaces it.
+LATEST_BROWSER_VIDEO: Optional[bytes] = None
+LATEST_BROWSER_VIDEO_TOKEN: Optional[str] = None
+LATEST_BROWSER_VIDEO_EXPIRES = 0.0
+BROWSER_VIDEO_TTL = 15 * 60
+
+
+def publish_browser_video(data: Optional[bytes]) -> Optional[str]:
+    global LATEST_BROWSER_VIDEO, LATEST_BROWSER_VIDEO_TOKEN, LATEST_BROWSER_VIDEO_EXPIRES
+    if not data:
+        return None
+    LATEST_BROWSER_VIDEO = data
+    LATEST_BROWSER_VIDEO_TOKEN = secrets.token_urlsafe(24)
+    LATEST_BROWSER_VIDEO_EXPIRES = time.time() + BROWSER_VIDEO_TTL
+    return f"{os.getenv('PUBLIC_BASE_URL', 'https://deadair-docker.onrender.com').rstrip('/')}/browser-video/{LATEST_BROWSER_VIDEO_TOKEN}"
 
 
 # ================================================================
@@ -174,8 +191,29 @@ class DeadAir(discord.Client):
         async def ok(_request):
             return web.Response(text="ok")
 
+        async def browser_video(request):
+            global LATEST_BROWSER_VIDEO, LATEST_BROWSER_VIDEO_TOKEN, LATEST_BROWSER_VIDEO_EXPIRES
+            token = request.match_info.get("token", "")
+            if (not LATEST_BROWSER_VIDEO or not LATEST_BROWSER_VIDEO_TOKEN
+                    or token != LATEST_BROWSER_VIDEO_TOKEN or time.time() >= LATEST_BROWSER_VIDEO_EXPIRES):
+                if time.time() >= LATEST_BROWSER_VIDEO_EXPIRES:
+                    LATEST_BROWSER_VIDEO = None
+                    LATEST_BROWSER_VIDEO_TOKEN = None
+                    LATEST_BROWSER_VIDEO_EXPIRES = 0.0
+                raise web.HTTPNotFound(text="This browser recording has expired or been replaced.")
+            return web.Response(
+                body=LATEST_BROWSER_VIDEO,
+                content_type="video/webm",
+                headers={
+                    "Content-Disposition": 'inline; filename="deadair-browser-session.webm"',
+                    "Cache-Control": "private, no-store, max-age=0",
+                    "X-Content-Type-Options": "nosniff",
+                },
+            )
+
         app.router.add_get("/", ok)
         app.router.add_get("/health", ok)
+        app.router.add_get("/browser-video/{token}", browser_video)
         self.health = web.AppRunner(app)
         await self.health.setup()
         await web.TCPSite(self.health, "0.0.0.0", int(port)).start()
@@ -286,10 +324,27 @@ def access_problem(info: GroupInfo, state: str) -> Optional[str]:
 
 
 async def try_access(interaction: discord.Interaction, gid: int) -> tuple[GroupInfo, str]:
-    """state: member | joined | pending | disabled | locked | challenge. Announces the join in the message."""
+    """Use a complete Roblox membership snapshot as the source of truth."""
     rbx = bot.rbx
     info = await rbx.group_info(gid)
-    if await rbx.in_group(gid):
+
+    async def target_is_member() -> bool:
+        groups = await rbx.user_groups(int(rbx.user["id"]))
+        group_ids = {
+            int(item["group"]["id"])
+            for item in groups
+            if isinstance(item, dict) and isinstance(item.get("group"), dict)
+            and item["group"].get("id") is not None
+        }
+        log.info(
+            "Roblox membership snapshot: account=%s groups=%s target_group=%s member=%s",
+            rbx.user.get("name"), len(group_ids), gid, gid in group_ids,
+        )
+        return gid in group_ids
+
+    # Pull the account's full group list first. This catches a join that succeeded
+    # even if the previous browser run returned an ambiguous status.
+    if await target_is_member():
         return info, "member"
     if not CFG["AutoJoin"]:
         return info, "disabled"
@@ -299,54 +354,79 @@ async def try_access(interaction: discord.Interaction, gid: int) -> tuple[GroupI
     await show(interaction, make_embed(
         "Joining group",
         f"The account isn't in [{link_text(info.name)}]({group_url(gid)}) (`{gid}`), "
-        "so it's joining automatically.\nJoins are throttled, so this can take a moment.",
+        "so it's joining automatically.\\nJoins are throttled, so this can take a moment.",
     ))
     try:
         outcome = await rbx.join_group(gid)
     except ChallengeRequired:
-        # Roblox's API challenged the join. Try the normal website UI once with the
-        # same authenticated account; Playwright clicks the real Join button.
-        # CAPTCHA/security checks are never solved or bypassed.
+        # Use the normal visible Roblox Join UI only. Security challenges are never solved.
         try:
-            browser_result, captcha_screenshot = await click_join_button(CFG["Cookie"], gid)
+            browser_result, page_screenshot, browser_video = await click_join_button(CFG["Cookie"], gid)
         except Exception:
             log.exception("Browser-based Roblox group join failed for group %s", gid)
             return info, "challenge"
 
         log.info(
-            "Roblox browser fallback result for group %s: %s (screenshot=%s)",
-            gid, browser_result, bool(captcha_screenshot),
+            "Roblox browser fallback result for group %s: %s (screenshot=%s video_bytes=%s)",
+            gid, browser_result, bool(page_screenshot), len(browser_video) if browser_video else 0,
         )
-        if captcha_screenshot:
+        video_url = publish_browser_video(browser_video)
+        followup_parts = []
+        if video_url:
+            followup_parts.append(
+                f"Temporary browser recording: {video_url} "
+                "(expires in 15 minutes or when another recording replaces it)."
+            )
+        if page_screenshot:
+            followup_parts.append(
+                "A screenshot of the final page state is attached. CAPTCHA/security checks are not bypassed."
+            )
+        if followup_parts:
             try:
                 await interaction.followup.send(
-                    content=(
-                        f"Roblox blocked or interrupted the join flow for **{link_text(info.name)}**. "
-                        "Here's what the browser actually displayed. DeadAir stopped here and will not "
-                        "solve or bypass a CAPTCHA/security check."
-                    ),
-                    file=discord.File(io.BytesIO(captcha_screenshot), filename=f"roblox-page-{gid}.png"),
+                    content="\\n".join(followup_parts),
+                    file=discord.File(io.BytesIO(page_screenshot), filename=f"roblox-page-{gid}.png")
+                    if page_screenshot else None,
                     ephemeral=True,
                 )
             except Exception:
-                log.exception("Could not send Roblox browser screenshot for group %s", gid)
+                log.exception("Could not send Roblox browser diagnostics for group %s", gid)
 
-        if browser_result == "challenge":
-            log.warning("Roblox CAPTCHA/security challenge or blocked join page for group %s", gid)
-            return info, "challenge"
+        # Poll the complete membership list, not the page's wording or click result.
+        # This catches delayed joins and prevents a successful join being reported as failed.
+        for attempt in range(10):
+            try:
+                if await target_is_member():
+                    log.info("Roblox membership confirmed after browser attempt for group %s", gid)
+                    return info, "joined"
+            except RobloxError:
+                log.exception("Could not verify Roblox group membership (attempt %s/10) for group %s",
+                              attempt + 1, gid)
+            if attempt < 9:
+                await asyncio.sleep(2)
 
-        if browser_result == "already":
-            return info, "member"
         if browser_result == "pending":
             return info, "pending"
-        if browser_result == "clicked":
-            for _ in range(5):
-                await asyncio.sleep(2)
-                if await rbx.in_group(gid):
-                    return info, "joined"
+        if browser_result == "challenge":
+            log.warning("Roblox security challenge detected for group %s; stopped without bypass", gid)
             return info, "challenge"
+        log.warning(
+            "Browser action was not confirmed by Roblox membership snapshot for group %s (result=%s)",
+            gid, browser_result,
+        )
         return info, "challenge"
-    return info, ("joined" if outcome in ("joined", "already") else "pending")
+
+    # Even the API response is not treated as final proof: verify against the full
+    # group membership list before reporting success.
+    for attempt in range(5):
+        try:
+            if await target_is_member():
+                return info, "joined"
+        except RobloxError:
+            log.exception("Could not verify group membership after API join for group %s", gid)
+        if attempt < 4:
+            await asyncio.sleep(2)
+    return info, "pending" if outcome == "pending" else "challenge"
 
 
 async def ensure_group_access(interaction: discord.Interaction, gid: int) -> Optional[GroupInfo]:
