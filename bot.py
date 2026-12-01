@@ -402,9 +402,7 @@ async def try_access(interaction: discord.Interaction, gid: int) -> tuple[GroupI
         except Exception:
             log.debug("Could not update browser-join status message for group %s", gid)
         try:
-            remote_result = await run_remote_browser_join(
-                gid, timeout=150, cookie=CFG["Cookie"],
-            )
+            remote_result = await run_remote_browser_join(gid, timeout=150)
             if remote_result is None:
                 browser_result, page_screenshot = await asyncio.wait_for(
                     click_join_button(CFG["Cookie"], gid), timeout=150,
