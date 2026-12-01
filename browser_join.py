@@ -69,31 +69,69 @@ async def click_join_button(cookie: str, group_id: int) -> tuple[str, bytes | No
             }])
             page = await context.new_page()
 
+            request_started = {}
+
+            def on_request(request):
+                request_started[id(request)] = __import__("time").monotonic()
+                log.info(
+                    "BROWSER NET -> %s %s type=%s",
+                    request.method, _safe_url(request.url), request.resource_type,
+                )
+
             def on_response(response):
-                if response.status >= 400 and "roblox.com" in (urlsplit(response.url).hostname or ""):
-                    log.warning(
-                        "Roblox browser HTTP %s %s",
-                        response.status, _safe_url(response.url),
-                    )
+                request = response.request
+                started = request_started.pop(id(request), None)
+                elapsed_ms = round((__import__("time").monotonic() - started) * 1000) if started else None
+                log.info(
+                    "BROWSER NET <- %s %s status=%s type=%s duration_ms=%s",
+                    request.method, _safe_url(response.url), response.status,
+                    request.resource_type, elapsed_ms,
+                )
+                # Log only non-sensitive diagnostic headers. Never log cookies,
+                # authorization headers, challenge tokens, or response bodies.
+                try:
+                    headers = response.headers
+                    safe_headers = {
+                        key: headers[key]
+                        for key in ("content-type", "content-length", "cache-control", "server")
+                        if key in headers
+                    }
+                    if safe_headers:
+                        log.info("BROWSER NET headers %s: %s", _safe_url(response.url), safe_headers)
+                except Exception:
+                    log.debug("Could not read response headers for %s", _safe_url(response.url))
 
             def on_request_failed(request):
-                if "roblox.com" in (urlsplit(request.url).hostname or ""):
-                    log.warning(
-                        "Roblox browser request failed %s: %s",
-                        _safe_url(request.url), request.failure or "unknown",
-                    )
+                started = request_started.pop(id(request), None)
+                elapsed_ms = round((__import__("time").monotonic() - started) * 1000) if started else None
+                log.warning(
+                    "BROWSER NET xx %s %s type=%s duration_ms=%s failure=%s",
+                    request.method, _safe_url(request.url), request.resource_type,
+                    elapsed_ms, request.failure or "unknown",
+                )
 
             def on_console(message):
-                if message.type == "error":
-                    log.warning("Roblox browser console error: %s", message.text[:400])
+                log.info("BROWSER CONSOLE %s: %s", message.type.upper(), message.text[:1000])
 
             def on_page_error(error):
-                log.warning("Roblox browser page error: %s", str(error)[:400])
+                log.error("BROWSER JS EXCEPTION: %s", str(error)[:1500])
 
+            def on_page_crash():
+                log.error("BROWSER PAGE CRASHED")
+
+            def on_frame_navigated(frame):
+                log.info(
+                    "BROWSER FRAME NAVIGATED main=%s url=%s",
+                    frame == page.main_frame, _safe_url(frame.url),
+                )
+
+            page.on("request", on_request)
             page.on("response", on_response)
             page.on("requestfailed", on_request_failed)
             page.on("console", on_console)
             page.on("pageerror", on_page_error)
+            page.on("crash", on_page_crash)
+            page.on("framenavigated", on_frame_navigated)
 
             url = f"https://www.roblox.com/communities/{int(group_id)}"
             log.info("Roblox browser opening community page for group %s", group_id)
@@ -133,6 +171,34 @@ async def click_join_button(cookie: str, group_id: int) -> tuple[str, bytes | No
                 group_id, title[:120], _safe_url(page_url), len(body), len(iframe_urls),
                 await join_button.count(),
             )
+            # DevTools-style page diagnostics: document state and resource timing.
+            # URLs are sanitized to omit query strings/fragments.
+            try:
+                diagnostics = await page.evaluate("""() => ({
+                    readyState: document.readyState,
+                    visibilityState: document.visibilityState,
+                    htmlLength: document.documentElement?.outerHTML?.length || 0,
+                    scripts: document.scripts.length,
+                    stylesheets: document.styleSheets.length,
+                    resources: performance.getEntriesByType('resource').map(entry => ({
+                        name: entry.name,
+                        initiatorType: entry.initiatorType,
+                        durationMs: Math.round(entry.duration),
+                        transferSize: entry.transferSize,
+                        encodedBodySize: entry.encodedBodySize
+                    }))
+                })""")
+                resources = diagnostics.pop("resources", [])
+                log.info("BROWSER DOCUMENT group %s: %s", group_id, diagnostics)
+                for resource in resources:
+                    log.info(
+                        "BROWSER RESOURCE group %s: %s initiator=%s duration_ms=%s transfer=%s encoded=%s",
+                        group_id, _safe_url(resource.get("name", "")),
+                        resource.get("initiatorType"), resource.get("durationMs"),
+                        resource.get("transferSize"), resource.get("encodedBodySize"),
+                    )
+            except Exception:
+                log.exception("Could not collect browser performance diagnostics for group %s", group_id)
 
             if _is_challenge(body, iframe_urls, page_url, title):
                 return "challenge", await _screenshot(page)
