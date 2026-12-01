@@ -6,9 +6,6 @@ security challenges are never solved or bypassed.
 import logging
 import os
 import re
-import shutil
-import tempfile
-from pathlib import Path
 from urllib.parse import urlsplit
 
 from playwright.async_api import async_playwright, TimeoutError as PlaywrightTimeoutError
@@ -48,8 +45,8 @@ async def _screenshot(page) -> bytes:
     return await page.screenshot(full_page=True, type="png", animations="disabled")
 
 
-async def _click_join_button_recorded(cookie: str, group_id: int, video_dir: str) -> tuple[str, bytes | None]:
-    """Run the normal visible-page flow and record this single browser session."""
+async def click_join_button(cookie: str, group_id: int) -> tuple[str, bytes | None]:
+    """Run the normal Roblox Join flow and return its status plus a screenshot."""
     if not cookie:
         return "login_required", None
 
@@ -67,8 +64,6 @@ async def _click_join_button_recorded(cookie: str, group_id: int, video_dir: str
         try:
             context = await browser.new_context(
                 viewport={"width": 1024, "height": 700},
-                record_video_dir=video_dir,
-                record_video_size={"width": 640, "height": 438},
                 user_agent=(
                     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
                     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -79,14 +74,6 @@ async def _click_join_button_recorded(cookie: str, group_id: int, video_dir: str
                 "domain": ".roblox.com", "path": "/",
                 "httpOnly": True, "secure": True, "sameSite": "Lax",
             }])
-            # Keep HTML/CSS/JS so the Join UI hydrates, but skip heavy media payloads.
-            async def trim_heavy_resources(route):
-                if route.request.resource_type in {"image", "font", "media"}:
-                    await route.abort()
-                else:
-                    await route.continue_()
-
-            await context.route("**/*", trim_heavy_resources)
             page = await context.new_page()
 
             request_started = {}
@@ -348,31 +335,8 @@ async def _click_join_button_recorded(cookie: str, group_id: int, video_dir: str
         finally:
             if context is not None:
                 try:
-                    await context.close()  # finalizes the WebM before it is read
+                    await context.close()
                 except Exception:
-                    log.exception("Could not close the recorded Roblox browser context")
+                    log.exception("Could not close the Roblox browser context")
             await browser.close()
 
-
-async def click_join_button(cookie: str, group_id: int) -> tuple[str, bytes | None, str | None]:
-    """Return (status, screenshot, temporary WebM path) without loading video into RAM."""
-    if not cookie:
-        return "login_required", None, None
-
-    final_video = "/tmp/deadair-latest-browser.webm"
-    with tempfile.TemporaryDirectory(prefix="deadair-browser-") as video_dir:
-        status, screenshot = await _click_join_button_recorded(cookie, group_id, video_dir)
-        recordings = list(Path(video_dir).glob("*.webm"))
-        if not recordings:
-            log.warning("No Roblox browser recording was produced for group %s", group_id)
-            return status, screenshot, None
-        try:
-            staging = final_video + ".new"
-            shutil.copyfile(recordings[0], staging)
-            os.replace(staging, final_video)
-            log.info("Roblox browser recording saved for group %s: %s bytes",
-                     group_id, Path(final_video).stat().st_size)
-            return status, screenshot, final_video
-        except OSError:
-            log.exception("Could not save Roblox browser recording for group %s", group_id)
-            return status, screenshot, None
