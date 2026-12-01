@@ -450,9 +450,9 @@ class RobloxClient:
         return [x["name"] for x in (d or {}).get("data", []) if x.get("name")]
 
     async def user_groups(self, user_id: int) -> list[dict]:
-        """[{ group: {id, name, memberCount, hasVerifiedBadge}, role: {name, rank} }]"""
-        d = await self._safe(self._request("GET", f"https://groups.roblox.com/v2/users/{user_id}/groups/roles"))
-        return (d or {}).get("data", [])
+        """Fetch the account's complete group membership list; errors propagate so joins aren't falsely marked failed."""
+        d = await self._request("GET", f"https://groups.roblox.com/v2/users/{user_id}/groups/roles")
+        return d.get("data", []) or []
 
     async def user_headshot(self, user_id: int) -> Optional[str]:
         return await self._thumb("https://thumbnails.roblox.com/v1/users/avatar-headshot", {
