@@ -174,7 +174,7 @@ class RobloxAssetCache:
                     "last_modified=excluded.last_modified,bytes=excluded.bytes,"
                     "last_accessed=CURRENT_TIMESTAMP",
                     [key.rsplit("/", 1)[-1], urlparse(request.url).hostname or "",
-                     content_type, headers.get("etag"), headers.get("last-modified"), len(body)],
+                     content_type, headers.get("etag"), headers.get("last-modified"), str(len(body))],
                 )
             await route.fulfill(response=response)
         except Exception:
