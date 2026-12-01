@@ -4,7 +4,9 @@ The normal Roblox Join control is used only when it is present. CAPTCHA and
 security challenges are never solved or bypassed.
 """
 import logging
+import os
 import re
+import shutil
 import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -54,14 +56,19 @@ async def _click_join_button_recorded(cookie: str, group_id: int, video_dir: str
     async with async_playwright() as p:
         browser = await p.chromium.launch(
             headless=True,
-            args=["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"],
+            args=[
+                "--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu",
+                "--disable-background-networking", "--disable-extensions",
+                "--disable-sync", "--disable-translate",
+                "--renderer-process-limit=2", "--js-flags=--max-old-space-size=192",
+            ],
         )
         context = None
         try:
             context = await browser.new_context(
-                viewport={"width": 1365, "height": 900},
+                viewport={"width": 1024, "height": 700},
                 record_video_dir=video_dir,
-                record_video_size={"width": 960, "height": 630},
+                record_video_size={"width": 640, "height": 438},
                 user_agent=(
                     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
                     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -72,6 +79,14 @@ async def _click_join_button_recorded(cookie: str, group_id: int, video_dir: str
                 "domain": ".roblox.com", "path": "/",
                 "httpOnly": True, "secure": True, "sameSite": "Lax",
             }])
+            # Keep HTML/CSS/JS so the Join UI hydrates, but skip heavy media payloads.
+            async def trim_heavy_resources(route):
+                if route.request.resource_type in {"image", "font", "media"}:
+                    await route.abort()
+                else:
+                    await route.continue_()
+
+            await context.route("**/*", trim_heavy_resources)
             page = await context.new_page()
 
             request_started = {}
@@ -171,11 +186,11 @@ async def _click_join_button_recorded(cookie: str, group_id: int, video_dir: str
                         const hasChallenge = /captcha|verify you are human|security check|complete the challenge|unusual activity/i.test(text);
                         return hasJoin || hasMember || hasChallenge;
                     }""",
-                    timeout=60000,
+                    timeout=35000,
                 )
                 log.info("Roblox community UI reached a recognizable state for group %s", group_id)
             except PlaywrightTimeoutError:
-                log.warning("Roblox community UI still not ready after 60s for group %s", group_id)
+                log.warning("Roblox community UI still not ready after 35s for group %s", group_id)
 
             # Give any final paint a moment, but never wait indefinitely for load/networkidle.
             await page.wait_for_timeout(1000)
@@ -339,21 +354,25 @@ async def _click_join_button_recorded(cookie: str, group_id: int, video_dir: str
             await browser.close()
 
 
-async def click_join_button(cookie: str, group_id: int) -> tuple[str, bytes | None, bytes | None]:
-    """Return (status, screenshot, temporary WebM recording bytes)."""
+async def click_join_button(cookie: str, group_id: int) -> tuple[str, bytes | None, str | None]:
+    """Return (status, screenshot, temporary WebM path) without loading video into RAM."""
     if not cookie:
         return "login_required", None, None
 
+    final_video = "/tmp/deadair-latest-browser.webm"
     with tempfile.TemporaryDirectory(prefix="deadair-browser-") as video_dir:
         status, screenshot = await _click_join_button_recorded(cookie, group_id, video_dir)
         recordings = list(Path(video_dir).glob("*.webm"))
-        video_bytes = None
-        if recordings:
-            try:
-                video_bytes = recordings[0].read_bytes()
-                log.info("Roblox browser recording captured for group %s: %s bytes", group_id, len(video_bytes))
-            except OSError:
-                log.exception("Could not read Roblox browser recording for group %s", group_id)
-        else:
+        if not recordings:
             log.warning("No Roblox browser recording was produced for group %s", group_id)
-        return status, screenshot, video_bytes
+            return status, screenshot, None
+        try:
+            staging = final_video + ".new"
+            shutil.copyfile(recordings[0], staging)
+            os.replace(staging, final_video)
+            log.info("Roblox browser recording saved for group %s: %s bytes",
+                     group_id, Path(final_video).stat().st_size)
+            return status, screenshot, final_video
+        except OSError:
+            log.exception("Could not save Roblox browser recording for group %s", group_id)
+            return status, screenshot, None
