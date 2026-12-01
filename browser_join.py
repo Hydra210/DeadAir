@@ -11,6 +11,7 @@ CAPTCHA and security challenges are never solved or bypassed.
 import base64
 import asyncio
 import logging
+import os
 import re
 import time
 
@@ -49,6 +50,97 @@ _STATE_JS = r"""(() => {
     joinText: controls.map(label).filter(x => /join|member|request/i.test(x)).slice(0, 20)
   };
 })()"""
+
+
+
+# One Chromium process is reused for the lifetime of this service. Each join gets
+# a fresh isolated context, so cookies/storage do not leak between operations.
+_playwright = None
+_browser = None
+_runtime_lock = asyncio.Lock()
+_operation_lock = asyncio.Lock()
+
+
+async def _get_browser():
+    global _playwright, _browser
+    async with _runtime_lock:
+        if _browser is not None and _browser.is_connected():
+            return _browser
+        if _playwright is None:
+            _playwright = await async_playwright().start()
+        _browser = await _playwright.chromium.launch(
+            headless=True,
+            args=[
+                "--no-sandbox",
+                "--disable-dev-shm-usage",
+                "--disable-gpu",
+                "--disable-background-networking",
+                "--disable-component-update",
+                "--disable-sync",
+                "--disable-extensions",
+                "--disable-default-apps",
+                "--no-first-run",
+                "--metrics-recording-only",
+            ],
+        )
+        log.info("Started reusable Roblox Chromium process")
+        return _browser
+
+
+async def close_browser_runtime():
+    """Close the shared browser cleanly during service shutdown."""
+    global _playwright, _browser
+    async with _runtime_lock:
+        if _browser is not None:
+            try:
+                await _browser.close()
+            except Exception:
+                log.debug("Error closing shared Chromium", exc_info=True)
+            _browser = None
+        if _playwright is not None:
+            try:
+                await _playwright.stop()
+            except Exception:
+                log.debug("Error stopping Playwright", exc_info=True)
+            _playwright = None
+
+
+def _chromium_rss_mb() -> int:
+    """Best-effort sum of Chromium process RSS from Linux /proc, without psutil."""
+    total_kb = 0
+    try:
+        for entry in os.scandir("/proc"):
+            if not entry.name.isdigit():
+                continue
+            try:
+                with open(f"/proc/{entry.name}/cmdline", "rb") as handle:
+                    command = handle.read().lower()
+                if b"chromium" not in command and b"chrome" not in command:
+                    continue
+                with open(f"/proc/{entry.name}/status", encoding="utf-8") as handle:
+                    for line in handle:
+                        if line.startswith("VmRSS:"):
+                            total_kb += int(line.split()[1])
+                            break
+            except (FileNotFoundError, PermissionError, ProcessLookupError, ValueError):
+                continue
+    except OSError:
+        return 0
+    return total_kb // 1024
+
+
+async def _log_browser_memory(group_id: int):
+    peak = 0
+    try:
+        while True:
+            current = _chromium_rss_mb()
+            peak = max(peak, current)
+            log.info("Roblox Chromium memory: group=%s rss_mb=%s peak_mb=%s",
+                     group_id, current, peak)
+            await asyncio.sleep(5)
+    except asyncio.CancelledError:
+        log.info("Roblox Chromium memory summary: group=%s peak_rss_mb=%s", group_id, peak)
+        raise
 
 
 def _is_challenge(body: str, iframe_urls: list[str], page_url: str = "", title: str = "") -> bool:
@@ -219,17 +311,18 @@ async def click_join_button(cookie: str, group_id: int) -> tuple[str, bytes | No
     if not cookie:
         return "login_required", None
 
-    async with async_playwright() as p:
-        browser = await p.chromium.launch(
-            headless=True,
-            args=["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"],
-        )
+    # Serialize joins on small Render instances: simultaneous Chromium contexts
+    # can exceed the 512 MB memory limit even when each individual page is healthy.
+    async with _operation_lock:
+        browser = await _get_browser()
         page = None
+        context = None
         cdp = None
+        memory_task = asyncio.create_task(_log_browser_memory(group_id))
         asset_cache = RobloxAssetCache()
         try:
             context = await browser.new_context(
-                viewport={"width": 1365, "height": 900},
+                viewport={"width": 1024, "height": 768},
                 user_agent=(
                     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
                     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -245,7 +338,17 @@ async def click_join_button(cookie: str, group_id: int) -> tuple[str, bytes | No
                 "sameSite": "Lax",
             }])
             await asset_cache.start()
-            await context.route("**/*", asset_cache.handle)
+            block_images = os.getenv("ROBLOX_BLOCK_IMAGES", "true").lower() in ("1", "true", "yes", "on")
+            block_media = os.getenv("ROBLOX_BLOCK_MEDIA", "true").lower() in ("1", "true", "yes", "on")
+
+            async def route_request(route):
+                resource_type = route.request.resource_type
+                if (block_images and resource_type == "image") or (block_media and resource_type == "media"):
+                    await route.abort()
+                    return
+                await asset_cache.handle(route)
+
+            await context.route("**/*", route_request)
             page = await context.new_page()
             cdp = await context.new_cdp_session(page)
             await cdp.send("Page.enable")
@@ -323,4 +426,10 @@ async def click_join_button(cookie: str, group_id: int) -> tuple[str, bytes | No
         finally:
             log.info("Roblox asset cache stats for group %s: %s", group_id, asset_cache.stats())
             await asset_cache.close()
-            await browser.close()
+            if context is not None:
+                await context.close()
+            memory_task.cancel()
+            try:
+                await memory_task
+            except asyncio.CancelledError:
+                pass
