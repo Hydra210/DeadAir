@@ -67,12 +67,18 @@ async def main() -> None:
     log.info("DeadAir browser worker online: stream=%s consumer=%s", STREAM, consumer)
     try:
         while not stopping.is_set():
-            batches = await client.xreadgroup(
-                GROUP, consumer, {STREAM: ">"}, count=1, block=3000
+            # Recover jobs abandoned by a worker that crashed or was redeployed mid-task.
+            claimed = await client.xautoclaim(
+                STREAM, GROUP, consumer, min_idle_time=180000, start_id="0-0", count=1
             )
-            for _stream, messages in batches:
-                for message_id, fields in messages:
-                    await process_message(client, message_id, fields)
+            messages = claimed[1] if len(claimed) > 1 else []
+            if not messages:
+                batches = await client.xreadgroup(
+                    GROUP, consumer, {STREAM: ">"}, count=1, block=3000
+                )
+                messages = [message for _stream, batch in batches for message in batch]
+            for message_id, fields in messages:
+                await process_message(client, message_id, fields)
     finally:
         log.info("DeadAir browser worker shutting down")
         await client.aclose()
