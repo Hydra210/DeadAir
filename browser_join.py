@@ -1,4 +1,4 @@
-"""Browser fallback for Roblox group joins with page-load diagnostics.
+"""Browser fallback for Roblox group joins with page-load diagnostics and one-shot inspection support.
 
 The normal Roblox Join control is used only when it is present. CAPTCHA and
 security challenges are never solved or bypassed.
