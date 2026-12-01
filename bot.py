@@ -313,17 +313,26 @@ async def try_access(interaction: discord.Interaction, gid: int) -> tuple[GroupI
             log.exception("Browser-based Roblox group join failed for group %s", gid)
             return info, "challenge"
 
+        log.info(
+            "Roblox browser fallback result for group %s: %s (screenshot=%s)",
+            gid, browser_result, bool(captcha_screenshot),
+        )
+        if captcha_screenshot:
+            try:
+                await interaction.followup.send(
+                    content=(
+                        f"Roblox blocked or interrupted the join flow for **{link_text(info.name)}**. "
+                        "Here's what the browser actually displayed. DeadAir stopped here and will not "
+                        "solve or bypass a CAPTCHA/security check."
+                    ),
+                    file=discord.File(io.BytesIO(captcha_screenshot), filename=f"roblox-page-{gid}.png"),
+                    ephemeral=True,
+                )
+            except Exception:
+                log.exception("Could not send Roblox browser screenshot for group %s", gid)
+
         if browser_result == "challenge":
-            log.warning("Roblox CAPTCHA/security challenge detected for group %s", gid)
-            if captcha_screenshot:
-                try:
-                    await interaction.followup.send(
-                        content=f"Roblox presented a CAPTCHA/security check for group **{link_text(info.name)}**. Here's a screenshot of the page. DeadAir stopped here; it won't solve or bypass the check.",
-                        file=discord.File(io.BytesIO(captcha_screenshot), filename=f"roblox-captcha-{gid}.png"),
-                        ephemeral=True,
-                    )
-                except Exception:
-                    log.exception("Could not send Roblox CAPTCHA screenshot for group %s", gid)
+            log.warning("Roblox CAPTCHA/security challenge or blocked join page for group %s", gid)
             return info, "challenge"
 
         if browser_result == "already":
