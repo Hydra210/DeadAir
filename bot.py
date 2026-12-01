@@ -382,38 +382,25 @@ async def try_access(interaction: discord.Interaction, gid: int) -> tuple[GroupI
         outcome = await rbx.join_group(gid)
     except ChallengeRequired:
         # Use the normal visible Roblox Join UI only. Security challenges are never solved.
-        clear_browser_video()
         try:
-            browser_result, page_screenshot, browser_video = await click_join_button(CFG["Cookie"], gid)
+            browser_result, page_screenshot = await click_join_button(CFG["Cookie"], gid)
         except Exception:
             log.exception("Browser-based Roblox group join failed for group %s", gid)
             return info, "challenge"
 
         log.info(
-            "Roblox browser fallback result for group %s: %s (screenshot=%s video_file_bytes=%s)",
-            gid, browser_result, bool(page_screenshot), os.path.getsize(browser_video) if browser_video and os.path.isfile(browser_video) else 0,
+            "Roblox browser fallback result for group %s: %s (screenshot=%s)",
+            gid, browser_result, bool(page_screenshot),
         )
-        video_url = publish_browser_video(browser_video)
-        followup_parts = []
-        if video_url:
-            followup_parts.append(
-                f"Temporary browser recording: {video_url} "
-                "(expires in 15 minutes or when another recording replaces it)."
-            )
         if page_screenshot:
-            followup_parts.append(
-                "A screenshot of the final page state is attached. CAPTCHA/security checks are not bypassed."
-            )
-        if followup_parts:
             try:
                 await interaction.followup.send(
-                    content="\n".join(followup_parts),
-                    file=discord.File(io.BytesIO(page_screenshot), filename=f"roblox-page-{gid}.png")
-                    if page_screenshot else None,
+                    content="Screenshot of the final Roblox page state. CAPTCHA/security checks are not bypassed.",
+                    file=discord.File(io.BytesIO(page_screenshot), filename=f"roblox-page-{gid}.png"),
                     ephemeral=True,
                 )
             except Exception:
-                log.exception("Could not send Roblox browser diagnostics for group %s", gid)
+                log.exception("Could not send Roblox browser screenshot for group %s", gid)
 
         # Poll the complete membership list, not the page's wording or click result.
         # This catches delayed joins and prevents a successful join being reported as failed.
