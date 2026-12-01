@@ -4,8 +4,8 @@ Roblox keeps navigation busy with background scripts, so we commit the
 navigation and then poll the live DOM (through one reused CDP session) until
 the page actually shows something decisive: a Join button, an already-member
 state, a login wall, or a security challenge. Screenshots are only taken after
-that wait. Non-essential resources (fonts, media, images, telemetry) are
-blocked so the page gets to a usable state much faster.
+that wait. The full Roblox page is allowed to load normally. We wait up to 60 seconds
+for the real Join control or another decisive page state.
 CAPTCHA and security challenges are never solved or bypassed.
 """
 import base64
@@ -22,19 +22,9 @@ ALREADY_PATTERN = re.compile(r"already\s+(a\s+)?member|leave\s+(community|group)
 PENDING_PATTERN = re.compile(r"pending|request sent|awaiting approval", re.I)
 
 NAV_TIMEOUT_MS = 30000        # waiting for the navigation to commit
-PAGE_READY_TIMEOUT = 45.0     # waiting for the Join button / page state to appear
-SETTLE_SECONDS = 8.0          # fully loaded + unchanged this long + no Join => give up early
+PAGE_READY_TIMEOUT = 60.0     # give Roblox a full minute to render the community UI
 POST_CLICK_TIMEOUT = 8.0      # waiting for the page to react to the click
 POLL_INTERVAL = 0.4
-
-# Page content does not need these to show the Join button; blocking them is the
-# biggest speed-up. Set BLOCK_IMAGES = False if you want thumbnails in screenshots.
-BLOCK_IMAGES = True
-BLOCKED_TYPES = {"font", "media"} | ({"image"} if BLOCK_IMAGES else set())
-BLOCKED_URL_PARTS = (
-    "google-analytics", "googletagmanager", "doubleclick", "googlesyndication",
-    "facebook.net", "scorecardresearch", "hotjar", "ecsv2.roblox.com", "metrics.roblox.com",
-)
 
 _STATE_JS = r"""(() => {
   const body = document.body ? document.body.innerText : '';
@@ -70,14 +60,6 @@ def _is_challenge(body: str, iframe_urls: list[str], page_url: str = "", title: 
         any(token in (url or "").lower() for token in ("arkoselabs", "captcha", "funcaptcha"))
         for url in iframe_urls
     )
-
-
-async def _route_handler(route):
-    request = route.request
-    if request.resource_type in BLOCKED_TYPES or any(p in request.url for p in BLOCKED_URL_PARTS):
-        await route.abort()
-    else:
-        await route.continue_()
 
 
 async def _cdp_evaluate(cdp, expression: str):
@@ -130,12 +112,11 @@ async def _screenshot(cdp) -> bytes | None:
 async def _wait_for_page(cdp, group_id: int, started: float) -> tuple[str, dict]:
     """Poll the real page until it shows something decisive.
 
-    Returns (kind, state) where kind is one of: join, already, login, challenge,
-    settled (fully loaded, no Join control), timeout (never became decisive).
+    Returns (kind, state) where kind is one of: join, already, login,
+    challenge, timeout (no decisive state appeared within 60 seconds).
     """
     deadline = time.monotonic() + PAGE_READY_TIMEOUT
     streak_kind, streak = None, 0
-    last_len, stable_since = -1, None
     last_log = 0.0
     state: dict = {}
 
@@ -165,13 +146,6 @@ async def _wait_for_page(cdp, group_id: int, started: float) -> tuple[str, dict]
                 streak_kind, streak = None, 0
 
             length = s.get("bodyLength", 0)
-            if s.get("ready") == "complete" and length > 200 and length == last_len:
-                stable_since = stable_since or now
-                if now - stable_since >= SETTLE_SECONDS:
-                    return "settled", state
-            else:
-                stable_since = None
-            last_len = length
 
             if now - last_log >= 5:
                 last_log = now
@@ -267,7 +241,6 @@ async def click_join_button(cookie: str, group_id: int) -> tuple[str, bytes | No
                 "secure": True,
                 "sameSite": "Lax",
             }])
-            await context.route("**/*", _route_handler)
             page = await context.new_page()
             cdp = await context.new_cdp_session(page)
             await cdp.send("Page.enable")
@@ -275,7 +248,7 @@ async def click_join_button(cookie: str, group_id: int) -> tuple[str, bytes | No
             started = time.monotonic()
 
             def on_request_failed(request):
-                if "roblox.com" in request.url and request.resource_type not in BLOCKED_TYPES:
+                if "roblox.com" in request.url:
                     log.warning(
                         "Roblox request failed: method=%s url=%s error=%s",
                         request.method, request.url.split("?", 1)[0], request.failure,
@@ -317,9 +290,6 @@ async def click_join_button(cookie: str, group_id: int) -> tuple[str, bytes | No
                 return "already", await _screenshot(cdp)
             if kind == "timeout":
                 return "timeout", await _screenshot(cdp)
-            if kind == "settled":
-                log.warning("Join control not found for group %s; page fully loaded url=%s", group_id, state.get("url"))
-                return "not_found", await _screenshot(cdp)
 
             target = await _find_join_target(page)
             if target is None:
