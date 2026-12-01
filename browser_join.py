@@ -4,6 +4,8 @@ Roblox may keep navigation open while background scripts run. Commit-level
 navigation plus bounded DOM/control waits avoids treating that as a page failure.
 CAPTCHA and security challenges are never solved or bypassed.
 """
+import base64
+import asyncio
 import logging
 import re
 import time
@@ -27,29 +29,74 @@ def _is_challenge(body: str, iframe_urls: list[str], page_url: str = "", title: 
     )
 
 
-async def _page_state(page):
+async def _cdp_evaluate(page, expression: str):
+    """Read renderer state through CDP, avoiding Playwright's page/font lifecycle waits."""
+    session = await page.context.new_cdp_session(page)
     try:
-        body = await page.locator("body").inner_text(timeout=4000)
-    except PlaywrightTimeoutError:
-        body = ""
-    try:
-        iframe_urls = await page.locator("iframe").evaluate_all(
-            "(frames) => frames.map((frame) => frame.src || '')"
+        result = await asyncio.wait_for(
+            session.send("Runtime.evaluate", {
+                "expression": expression,
+                "returnByValue": True,
+                "awaitPromise": False,
+            }),
+            timeout=5,
         )
-    except PlaywrightTimeoutError:
-        iframe_urls = []
-    return body, iframe_urls
+        return (result.get("result") or {}).get("value")
+    finally:
+        await session.detach()
+
+
+async def _page_state(page):
+    expression = """(() => ({
+      body: document.body ? document.body.innerText.slice(0, 12000) : '',
+      iframes: [...document.querySelectorAll('iframe')].map(x => x.src || ''),
+      ready: document.readyState,
+      title: document.title,
+      htmlLength: document.documentElement?.outerHTML?.length || 0,
+      joinText: [...document.querySelectorAll('button,[role=button],a')]
+        .map(x => (x.innerText || x.getAttribute('aria-label') || '').trim())
+        .filter(x => /join|member|request/i.test(x)).slice(0, 30),
+      scripts: document.scripts.length,
+      resourceCount: performance.getEntriesByType('resource').length
+    }))()"""
+    try:
+        state = await _cdp_evaluate(page, expression) or {}
+        log.info(
+            "Roblox DOM snapshot: ready=%s html_length=%s scripts=%s resources=%s controls=%s",
+            state.get("ready"), state.get("htmlLength"), state.get("scripts"),
+            state.get("resourceCount"), state.get("joinText"),
+        )
+        return state.get("body", ""), state.get("iframes", [])
+    except Exception as exc:
+        log.warning("Could not inspect Roblox DOM through CDP: %s", exc)
+        return "", []
 
 
 async def _screenshot(page) -> bytes | None:
-    """Capture the visible viewport; full-page/font capture can hang on Roblox pages."""
+    """Capture via Chrome DevTools directly; this skips Playwright's font-ready wait."""
+    session = None
     try:
-        return await page.screenshot(
-            full_page=False, type="png", animations="disabled", timeout=5000
+        session = await page.context.new_cdp_session(page)
+        await asyncio.wait_for(session.send("Page.enable"), timeout=3)
+        result = await asyncio.wait_for(
+            session.send("Page.captureScreenshot", {
+                "format": "png",
+                "fromSurface": True,
+                "captureBeyondViewport": False,
+            }),
+            timeout=8,
         )
+        data = result.get("data")
+        return base64.b64decode(data) if data else None
     except Exception as exc:
-        log.warning("Could not capture Roblox viewport screenshot: %s", exc)
+        log.warning("Could not capture Roblox CDP viewport screenshot: %s", exc)
         return None
+    finally:
+        if session:
+            try:
+                await session.detach()
+            except Exception:
+                pass
 
 
 async def _find_join_target(page):
@@ -147,7 +194,10 @@ async def click_join_button(cookie: str, group_id: int) -> tuple[str, bytes | No
                 log.warning("Roblox DOMContentLoaded still pending for group %s; inspecting live page", group_id)
 
             body, iframe_urls = await _page_state(page)
-            title = await page.title()
+            try:
+                title = await _cdp_evaluate(page, "document.title") or ""
+            except Exception:
+                title = ""
             if _is_challenge(body, iframe_urls, page.url, title):
                 return "challenge", await _screenshot(page)
             if "log in" in body.lower() and "sign up" in body.lower():
@@ -158,7 +208,7 @@ async def click_join_button(cookie: str, group_id: int) -> tuple[str, bytes | No
             target = await _find_join_target(page)
             if target is None:
                 try:
-                    ready_state = await page.evaluate("document.readyState")
+                    ready_state = await _cdp_evaluate(page, "document.readyState")
                 except Exception:
                     ready_state = "unavailable"
                 log.warning(
