@@ -125,6 +125,14 @@ Free Render Web Services sleep when idle. Before submitting a join, the main bot
 
 The older `render.worker.yaml`, `browser_worker.py`, and Redis Streams transport are a separate legacy paid-worker implementation and are not used by this HTTP path. The worker Blueprint is separate from the main `render.yaml`, so it will not be provisioned by an ordinary bot deploy.
 
+### Roblox browser memory management
+
+The Roblox group-join browser reuses one Chromium process for the lifetime of each service, while creating a fresh isolated browser context for each operation. Joins are serialized per service to avoid multiple Chromium sessions competing for the small Render memory limit. Contexts are closed after each operation; the shared browser is closed during graceful shutdown.
+
+By default, image and media requests are blocked during group joins to reduce renderer memory and network use. JavaScript, CSS, HTML, and Roblox API requests continue normally. Set `ROBLOX_BLOCK_IMAGES=false` or `ROBLOX_BLOCK_MEDIA=false` if a deployment needs those resources. The browser viewport is 1024×768. Logs include periodic Chromium RSS samples and a per-operation peak estimate.
+
+This reduces repeated browser startup and prevents concurrent local joins from multiplying Chromium memory use. It does not make one Chromium page use less RAM than its own process requires, so compare peak RSS and operation success in Render logs before drawing conclusions.
+
 ### Persistent Roblox browser asset cache (Cloudflare)
 
 The Roblox community browser can persist **public static assets only** (scripts, stylesheets, fonts and images) in Cloudflare R2. D1 stores a small index with hashes and cache metadata. Authenticated HTML, cookies, API/JSON responses, and private or no-store responses are never cached. The browser still loads group membership and Join state live. The cache is optional and safely stays disabled until all credentials below are configured.
