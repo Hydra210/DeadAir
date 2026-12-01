@@ -28,6 +28,7 @@ import audio
 import toolkit
 from roblox import (AuthError, ChallengeRequired, GroupInfo, RobloxClient,
                     RobloxError, status_to_working)
+from browser_join import click_join_button
 
 load_dotenv()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -276,8 +277,9 @@ def access_problem(info: GroupInfo, state: str) -> Optional[str]:
     return {
         "disabled": f"The account isn't in {link} and auto-join is turned off.",
         "locked": f"{link} is locked, so the account can't join it.",
-        "challenge": (f"Roblox asked for a captcha when joining {link}, and the bot can't solve that. "
-                      "Some information will not be viewable."),
+        "challenge": (f"Roblox showed a CAPTCHA or security check while joining {link}. "
+                      "DeadAir stopped instead of bypassing it. Open the group link in a Roblox browser signed "
+                      "into the bot account, complete the check if Roblox allows it, then retry."),
         "pending": (f"{link} needs approval. A join request was sent. "
                     "Have someone accept it, then run this again."),
     }.get(state)
@@ -302,6 +304,25 @@ async def try_access(interaction: discord.Interaction, gid: int) -> tuple[GroupI
     try:
         outcome = await rbx.join_group(gid)
     except ChallengeRequired:
+        # Roblox's API challenged the join. Try the normal website UI once with the
+        # same authenticated account; Playwright clicks the real Join button.
+        # CAPTCHA/security checks are never solved or bypassed.
+        try:
+            browser_result = await click_join_button(CFG["Cookie"], gid)
+        except Exception:
+            log.exception("Browser-based Roblox group join failed for group %s", gid)
+            return info, "challenge"
+
+        if browser_result == "already":
+            return info, "member"
+        if browser_result == "pending":
+            return info, "pending"
+        if browser_result == "clicked":
+            for _ in range(5):
+                await asyncio.sleep(2)
+                if await rbx.in_group(gid):
+                    return info, "joined"
+            return info, "challenge"
         return info, "challenge"
     return info, ("joined" if outcome in ("joined", "already") else "pending")
 
