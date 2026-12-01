@@ -15,7 +15,7 @@ async def run_remote_browser_join(group_id: int, timeout: float = 150.0, cookie:
     if not url or not token:
         return None
 
-    payload = {"group_id": int(group_id), "cookie": cookie}
+    payload = {"group_id": int(group_id)}
     headers = {"Authorization": f"Bearer {token}"}
     request_timeout = aiohttp.ClientTimeout(total=timeout, connect=8, sock_read=timeout)
     try:
