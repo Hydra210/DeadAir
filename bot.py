@@ -58,7 +58,7 @@ LABELS = {"working": "Working", "broken": "Moderated", "unknown": "Unknown"}
 AUDIO_TYPE_ID = 3
 
 # Exactly one in-memory browser recording is retained. A new session replaces it.
-LATEST_BROWSER_VIDEO: Optional[bytes] = None
+LATEST_BROWSER_VIDEO: Optional[str] = None
 LATEST_BROWSER_VIDEO_TOKEN: Optional[str] = None
 LATEST_BROWSER_VIDEO_EXPIRES = 0.0
 BROWSER_VIDEO_TTL = 15 * 60
@@ -66,9 +66,16 @@ BROWSER_VIDEO_TTL = 15 * 60
 
 def clear_browser_video():
     global LATEST_BROWSER_VIDEO, LATEST_BROWSER_VIDEO_TOKEN, LATEST_BROWSER_VIDEO_EXPIRES
+    old_path = LATEST_BROWSER_VIDEO
     LATEST_BROWSER_VIDEO = None
     LATEST_BROWSER_VIDEO_TOKEN = None
     LATEST_BROWSER_VIDEO_EXPIRES = 0.0
+    if old_path:
+        try:
+            import pathlib
+            pathlib.Path(old_path).unlink(missing_ok=True)
+        except OSError:
+            log.exception("Could not remove expired browser recording")
 
 
 async def _expire_browser_video(token: str):
@@ -78,13 +85,13 @@ async def _expire_browser_video(token: str):
         clear_browser_video()
 
 
-def publish_browser_video(data: Optional[bytes]) -> Optional[str]:
+def publish_browser_video(video_path: Optional[str]) -> Optional[str]:
     global LATEST_BROWSER_VIDEO, LATEST_BROWSER_VIDEO_TOKEN, LATEST_BROWSER_VIDEO_EXPIRES
     # Invalidate the previous recording even if this attempt failed to produce a video.
     clear_browser_video()
-    if not data:
+    if not video_path or not os.path.isfile(video_path):
         return None
-    LATEST_BROWSER_VIDEO = data
+    LATEST_BROWSER_VIDEO = video_path
     LATEST_BROWSER_VIDEO_TOKEN = secrets.token_urlsafe(24)
     LATEST_BROWSER_VIDEO_EXPIRES = time.time() + BROWSER_VIDEO_TTL
     asyncio.create_task(_expire_browser_video(LATEST_BROWSER_VIDEO_TOKEN))
@@ -218,10 +225,10 @@ class DeadAir(discord.Client):
                     LATEST_BROWSER_VIDEO_TOKEN = None
                     LATEST_BROWSER_VIDEO_EXPIRES = 0.0
                 raise web.HTTPNotFound(text="This browser recording has expired or been replaced.")
-            return web.Response(
-                body=LATEST_BROWSER_VIDEO,
-                content_type="video/webm",
+            return web.FileResponse(
+                LATEST_BROWSER_VIDEO,
                 headers={
+                    "Content-Type": "video/webm",
                     "Content-Disposition": 'inline; filename="deadair-browser-session.webm"',
                     "Cache-Control": "private, no-store, max-age=0",
                     "X-Content-Type-Options": "nosniff",
@@ -377,6 +384,7 @@ async def try_access(interaction: discord.Interaction, gid: int) -> tuple[GroupI
         outcome = await rbx.join_group(gid)
     except ChallengeRequired:
         # Use the normal visible Roblox Join UI only. Security challenges are never solved.
+        clear_browser_video()
         try:
             browser_result, page_screenshot, browser_video = await click_join_button(CFG["Cookie"], gid)
         except Exception:
@@ -385,7 +393,7 @@ async def try_access(interaction: discord.Interaction, gid: int) -> tuple[GroupI
 
         log.info(
             "Roblox browser fallback result for group %s: %s (screenshot=%s video_bytes=%s)",
-            gid, browser_result, bool(page_screenshot), len(browser_video) if browser_video else 0,
+            gid, browser_result, bool(page_screenshot), os.path.getsize(browser_video) if browser_video and os.path.isfile(browser_video) else 0,
         )
         video_url = publish_browser_video(browser_video)
         followup_parts = []
