@@ -114,6 +114,17 @@ watches live in `alerts.py`. Roblox commands stay in `bot.py`.
 Optional environment variables: `YOUTUBE_API_KEY`, `GITHUB_TOKEN`, `OCR_SPACE_KEY`, `SPOTIFY_CLIENT_ID`,
 `SPOTIFY_CLIENT_SECRET`, `DATA_DIR`, `DEVEX_RATE`, `ROBUX_BUY_RATE`.
 
+
+### Distributed Roblox browser worker (Render)
+
+The optional distributed browser-join path moves the Playwright fallback out of the Discord bot process. The main service submits only a group ID to a Redis Streams queue; a separate Render Background Worker runs the browser and returns the result/screenshot. The Roblox cookie is read from the worker's environment and is **never put in the queue**. If `REDIS_URL` is absent or the queue is unavailable before a job is accepted, the bot keeps using its local browser fallback.
+
+To add the extra compute, import `render.worker.yaml` as a **separate Render Blueprint** in the same workspace and Oregon region as the main service. It provisions a Render Key Value instance and a Docker Background Worker (both paid resources). Add `REDIS_URL` to the main DeadAir web service using the Key Value connection string, and copy the existing `ROBLOX_COOKIE` plus the R2/D1 cache environment variables into the worker service. Do not copy `DISCORD_TOKEN` to the worker. Keep the Key Value max-memory policy at `noeviction` because it stores queued jobs.
+
+The worker uses the same Dockerfile/requirements as DeadAir and starts with `python browser_worker.py`. Multiple worker instances can consume from the same Redis Streams consumer group. Jobs abandoned by a worker are reclaimed after three minutes. The main service waits up to 150 seconds for the result; CAPTCHA/security challenges are still never solved or bypassed.
+
+This Blueprint is intentionally separate from the main `render.yaml` so a normal push does not silently provision additional paid infrastructure. The code is committed, but the additional Render services are not created until you import and approve that Blueprint.
+
 ### Persistent Roblox browser asset cache (Cloudflare)
 
 The Roblox community browser can persist **public static assets only** (scripts, stylesheets, fonts and images) in Cloudflare R2. D1 stores a small index with hashes and cache metadata. Authenticated HTML, cookies, API/JSON responses, and private or no-store responses are never cached. The browser still loads group membership and Join state live. The cache is optional and safely stays disabled until all credentials below are configured.
