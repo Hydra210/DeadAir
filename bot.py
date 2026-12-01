@@ -30,7 +30,7 @@ import audio
 import toolkit
 from roblox import (AuthError, ChallengeRequired, GroupInfo, RobloxClient,
                     RobloxError, status_to_working)
-from browser_join import click_join_button
+from browser_join import click_join_button, close_browser_runtime
 from browser_job_client import run_remote_browser_join
 
 load_dotenv()
@@ -286,6 +286,7 @@ class DeadAir(discord.Client):
             await self.rbx.close()
         if self.health:
             await self.health.cleanup()
+        await close_browser_runtime()
         await super().close()
 
 
