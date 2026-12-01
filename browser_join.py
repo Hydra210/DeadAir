@@ -1,15 +1,17 @@
-"""Lightweight Playwright fallback for normal Roblox community joins.
+"""Playwright fallback for normal Roblox community joins.
 
-Uses the visible Join control only. CAPTCHA and security challenges are never
-solved or bypassed. Keep this path intentionally lean: no per-request event
-logging, resource dumps, or long UI-hydration polling.
+Waits for the actual Join control instead of assuming the page is ready after a
+fixed delay. CAPTCHA and security challenges are never solved or bypassed.
 """
 import logging
 import re
+import time
 
 from playwright.async_api import async_playwright, TimeoutError as PlaywrightTimeoutError
 
 log = logging.getLogger(__name__)
+
+JOIN_PATTERN = re.compile(r"^\s*join(?:\s+(?:community|group))?\s*$", re.I)
 
 
 def _is_challenge(body: str, iframe_urls: list[str], page_url: str = "", title: str = "") -> bool:
@@ -41,6 +43,41 @@ async def _screenshot(page) -> bytes | None:
         return None
 
 
+async def _find_join_target(page):
+    """Wait specifically for Join; the communities sidebar is unrelated and may lazy-load."""
+    role_button = page.get_by_role("button", name=JOIN_PATTERN)
+    try:
+        await role_button.first.wait_for(state="visible", timeout=15000)
+        if await role_button.first.is_enabled():
+            return role_button.first
+    except PlaywrightTimeoutError:
+        pass
+
+    # Roblox sometimes renders the label inside a custom wrapper whose accessible
+    # role/name is missing. Find exact visible Join text and climb to its control.
+    text_matches = page.get_by_text(JOIN_PATTERN)
+    try:
+        await text_matches.first.wait_for(state="visible", timeout=2500)
+    except PlaywrightTimeoutError:
+        return None
+
+    for index in range(min(await text_matches.count(), 8)):
+        label = text_matches.nth(index)
+        if not await label.is_visible():
+            continue
+        control = label.locator(
+            "xpath=ancestor-or-self::*[self::button or @role='button' or self::a][1]"
+        )
+        if await control.count():
+            candidate = control.first
+            if await candidate.is_visible() and await candidate.is_enabled():
+                return candidate
+        # Clicking the exact visible label is a safe final fallback: Playwright
+        # still checks that it is visible, stable, enabled, and receives events.
+        return label
+    return None
+
+
 async def click_join_button(cookie: str, group_id: int) -> tuple[str, bytes | None]:
     """Return the browser result and an optional screenshot for the Discord response."""
     if not cookie:
@@ -70,55 +107,58 @@ async def click_join_button(cookie: str, group_id: int) -> tuple[str, bytes | No
             }])
             page = await context.new_page()
             url = f"https://www.roblox.com/communities/{int(group_id)}"
+            started = time.monotonic()
+
+            # Keep failure-only network diagnostics. Never log cookies, headers,
+            # response bodies, or query strings.
+            def on_request_failed(request):
+                if "roblox.com" in request.url:
+                    log.warning(
+                        "Roblox request failed: method=%s url=%s error=%s",
+                        request.method, request.url.split("?", 1)[0],
+                        request.failure,
+                    )
+
+            def on_response(response):
+                if response.status >= 400 and "roblox.com" in response.url:
+                    log.warning(
+                        "Roblox response error: status=%s url=%s",
+                        response.status, response.url.split("?", 1)[0],
+                    )
+
+            page.on("requestfailed", on_request_failed)
+            page.on("response", on_response)
             log.info("Roblox browser opening community page for group %s", group_id)
 
-            # Match the original fast path: wait for DOMContentLoaded, then allow
-            # Roblox a short fixed hydration window instead of polling for up to 35s.
-            navigation_started = __import__("time").monotonic()
             response = await page.goto(url, wait_until="domcontentloaded", timeout=45000)
-            await page.wait_for_timeout(2500)
             log.info(
-                "Roblox page loaded for group %s: status=%s elapsed_ms=%s",
-                group_id,
-                response.status if response else "none",
-                round((__import__("time").monotonic() - navigation_started) * 1000),
+                "Roblox DOM ready for group %s: status=%s elapsed_ms=%s",
+                group_id, response.status if response else "none",
+                round((time.monotonic() - started) * 1000),
             )
 
+            # First detect auth/challenge states, then wait for the one control we
+            # actually need. Do not wait for networkidle or the unrelated sidebar.
             body, iframe_urls = await _page_state(page)
-            page_url = page.url
-            title = await page.title()
-
-            if _is_challenge(body, iframe_urls, page_url, title):
+            if _is_challenge(body, iframe_urls, page.url, await page.title()):
                 return "challenge", await _screenshot(page)
-
             if "log in" in body.lower() and "sign up" in body.lower():
                 return "login_required", await _screenshot(page)
-
             if re.search(r"already\s+(a\s+)?member|leave\s+(community|group)", body, re.I):
                 return "already", None
 
-            join_pattern = re.compile(
-                r"^\s*join(?:\s+(?:community|group))?\s*$", re.I
-            )
-            join_button = page.get_by_role("button", name=join_pattern)
-            if await join_button.count() == 0:
-                join_button = page.locator("button, [role='button'], a").filter(
-                    has_text=join_pattern
-                )
-
-            target = None
-            for index in range(await join_button.count()):
-                candidate = join_button.nth(index)
-                if await candidate.is_visible() and await candidate.is_enabled():
-                    target = candidate
-                    break
-
+            target = await _find_join_target(page)
             if target is None:
-                log.warning("No visible Join control found for Roblox group %s", group_id)
+                log.warning(
+                    "Join control did not render for group %s within targeted wait; "
+                    "ready_state=%s title=%r url=%s",
+                    group_id, await page.evaluate("document.readyState"),
+                    await page.title(), page.url,
+                )
                 return "not_found", await _screenshot(page)
 
             await target.click(timeout=12000)
-            await page.wait_for_timeout(2500)
+            await page.wait_for_timeout(1800)
             body_after, iframe_urls_after = await _page_state(page)
             title_after = await page.title()
 
@@ -129,7 +169,11 @@ async def click_join_button(cookie: str, group_id: int) -> tuple[str, bytes | No
             if re.search(r"already\s+(a\s+)?member|leave\s+(community|group)", body_after, re.I):
                 return "already", None
 
-            log.info("Roblox Join click completed for group %s; membership will be verified by API", group_id)
+            log.info(
+                "Roblox Join click completed for group %s; elapsed_ms=%s; "
+                "membership will be verified by API",
+                group_id, round((time.monotonic() - started) * 1000),
+            )
             return "clicked", await _screenshot(page)
 
         except PlaywrightTimeoutError:
