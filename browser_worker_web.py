@@ -9,7 +9,7 @@ import os
 
 from aiohttp import web
 
-from browser_join import click_join_button
+from browser_join import click_join_button, close_browser_runtime
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"),
                     format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -62,8 +62,13 @@ async def join(request):
             raise web.HTTPBadGateway(text="Browser operation failed")
 
 
+async def cleanup_browser(_app):
+    await close_browser_runtime()
+
+
 def main():
     app = web.Application(middlewares=[auth_middleware], client_max_size=1024 * 1024)
+    app.on_cleanup.append(cleanup_browser)
     app.router.add_get("/health", health)
     app.router.add_post("/join", join)
     web.run_app(app, host="0.0.0.0", port=int(os.getenv("PORT", "10000")))
