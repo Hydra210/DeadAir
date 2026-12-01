@@ -65,7 +65,7 @@ async def click_join_button(cookie: str, group_id: int) -> tuple[str, bytes | No
                 return "challenge", screenshot
 
             if "log in" in body.lower() and "sign up" in body.lower():
-                return "login_required"
+                return "login_required", None
 
             if re.search(r"already\s+(a\s+)?member|leave\s+(community|group)", body, re.I):
                 return "already", None
@@ -94,6 +94,6 @@ async def click_join_button(cookie: str, group_id: int) -> tuple[str, bytes | No
                 return "pending", None
             return "clicked", None
         except PlaywrightTimeoutError:
-            return "no_button"
+            return "no_button", None
         finally:
             await browser.close()
