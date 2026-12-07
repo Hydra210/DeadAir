@@ -543,15 +543,22 @@ def fmt_row(row: dict) -> str:
 
 
 async def send_results(interaction: discord.Interaction, title: str, header: str, rows: list[dict],
-                       only_moderated: bool, thumbnail: Optional[str] = None):
+                       only_moderated: bool, only_working: bool = False,
+                       thumbnail: Optional[str] = None):
     counts = {k: sum(1 for r in rows if r["status"] == k) for k in LABELS}
     summary = f"{counts['working']} working, {counts['broken']} moderated, {counts['unknown']} unknown"
-    shown = [r for r in rows if r["status"] == "broken"] if only_moderated else rows
+    if only_working:
+        shown = [r for r in rows if r["status"] == "working"]
+    elif only_moderated:
+        shown = [r for r in rows if r["status"] == "broken"]
+    else:
+        shown = rows
 
     if not shown:
+        empty_message = ("No working assets in these results." if only_working else
+                         "Nothing moderated in these results." if only_moderated else "No results.")
         await show(interaction, make_embed(
-            title, (header + "\n\n" if header else "") +
-            ("Nothing moderated in these results." if only_moderated else "No results.")))
+            title, (header + "\n\n" if header else "") + empty_message))
         return
 
     color = COLORS["bad"] if counts["broken"] else COLORS["base"]
@@ -851,13 +858,18 @@ async def explain_no_match(gid: int, everything: list) -> str:
     term="Part of an audio name, or the exact name with exact on",
     exact="Match the whole name exactly instead of a part of it",
     only_moderated="Only show the moderated ones",
+    only_working="Only show assets confirmed as working",
     amount="How many audios to scan: all (default), or a number like 5000 or 5k",
     refresh="Rescan from scratch instead of reusing a scan from the last 5 minutes",
     export="Also attach every result as a CSV file (id, name, status, link)",
 )
 async def search(interaction: discord.Interaction, group: str, term: str, exact: bool = False,
-                 only_moderated: bool = False, amount: Optional[str] = None, refresh: bool = False,
-                 export: bool = False):
+                 only_moderated: bool = False, only_working: bool = False,
+                 amount: Optional[str] = None, refresh: bool = False, export: bool = False):
+    if only_moderated and only_working:
+        await interaction.response.send_message(
+            "Choose either only moderated or only working, not both.", ephemeral=True)
+        return
     await interaction.response.defer(thinking=True)
     term = term.strip()
     if not term:
@@ -932,9 +944,10 @@ async def search(interaction: discord.Interaction, group: str, term: str, exact:
                     "The group has more, so raise `amount` or use `all` to search the rest")
     header = (f"{len(matched)} of {len(everything)} audios in {link} (`{gid}`) match "
               f"`{link_text(term, 60)}`.\n{scanned}." + status_note)
-    await send_results(interaction, "Audio search", header, rows, only_moderated, icon)
+    await send_results(interaction, "Audio search", header, rows, only_moderated, only_working, icon)
     if export:
-        exported = [r for r in rows if r["status"] == "broken"] if only_moderated else rows
+        exported = ([r for r in rows if r["status"] == "working"] if only_working else
+                    [r for r in rows if r["status"] == "broken"] if only_moderated else rows)
         if exported:
             file, note = toolkit.csv_file(
                 ["asset_id", "name", "status", "link"],
