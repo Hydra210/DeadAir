@@ -15,7 +15,7 @@ needs an exact name or an ID, and shows suggestions otherwise.
 |---|---|
 | `/check ids:<one ID>` | Full card: status, length, group (link + ID), dates, loudness stats, waveform image |
 | `/check ids:<several IDs>` | Quick list with name and working/moderated status per ID |
-| `/search group term [exact] [only_moderated] [amount] [refresh] [export]` | Search a group's audio by part of a name, or exact name. `amount` is `all` (default) or a number like `5000` or `5k`. `refresh` forces a rescan. `export` true also attaches every result as a CSV (id, name, status, link), zipped automatically if it's big |
+| `/search group term [exact] [only_moderated] [only_working] [amount] [refresh] [export]` | Search a group's audio by part of a name, or exact name. `only_moderated` filters to moderated assets; `only_working` filters to assets confirmed working (the two filters cannot be enabled together). `amount` is `all` (default) or a number like `5000` or `5k`. `refresh` forces a rescan. `export` true also attaches the filtered results as a CSV (id, name, status, link), zipped automatically if it's big |
 | `/audiograb asset_id` | Downloads the audio file itself, if the bot's account is allowed to get it |
 
 **Users** (username, ID, or profile link)
